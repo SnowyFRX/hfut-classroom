@@ -1,0 +1,107 @@
+class AppSettings {
+  bool external;
+  String liveBase;
+  String casBase;
+  String ssoService;
+  String externalHost;
+  String downloadDirectory;
+  String ffmpegPath;
+  String ffprobePath;
+  String cloudflaredPath;
+  String asrBase;
+  String asrModel;
+  String asrLanguage;
+  int audioTargetMb;
+  bool qrAuto;
+  int qrInterval;
+  int qrCooldown;
+  String feishuAppId;
+  String feishuOpenId;
+  AppSettings({
+    this.external = false,
+    this.liveBase = 'http://172.31.241.28:8443',
+    this.casBase = 'https://cas.hfut.edu.cn',
+    this.ssoService = 'http://172.31.241.28:8080/somooc/api/hgd/sso/login',
+    this.externalHost = 'livelocal.cxmlbt-tec.top',
+    this.downloadDirectory = '',
+    this.ffmpegPath = 'ffmpeg',
+    this.ffprobePath = 'ffprobe',
+    this.cloudflaredPath = '',
+    this.asrBase = 'https://dashscope.aliyuncs.com/api/v1',
+    this.asrModel = 'fun-asr',
+    this.asrLanguage = 'zh',
+    this.audioTargetMb = 50,
+    this.qrAuto = false,
+    this.qrInterval = 30,
+    this.qrCooldown = 180,
+    this.feishuAppId = '',
+    this.feishuOpenId = '',
+  });
+  String get effectiveLiveBase =>
+      external ? 'https://$externalHost:38443' : liveBase;
+  String get effectiveCasBase =>
+      external ? 'https://$externalHost:30443' : casBase;
+  String get effectiveService => external
+      ? 'https://$externalHost:38080/somooc/api/hgd/sso/login'
+      : ssoService;
+  String rewriteUrl(String input) {
+    if (!external) return input;
+    final uri = Uri.tryParse(input);
+    if (uri == null) return input;
+    if (!['172.31.241.177', '172.31.241.28'].contains(uri.host)) return input;
+    if (uri.scheme == 'rtmp') {
+      return uri.replace(host: externalHost, port: 31935).toString();
+    }
+    final port = switch (uri.port) {
+      81 || 80 => 30081,
+      8080 => 38080,
+      8443 => 38443,
+      _ => uri.port,
+    };
+    return uri
+        .replace(scheme: 'https', host: externalHost, port: port)
+        .toString();
+  }
+
+  Map<String, dynamic> toJson() => {
+    'external': external,
+    'liveBase': liveBase,
+    'casBase': casBase,
+    'ssoService': ssoService,
+    'externalHost': externalHost,
+    'downloadDirectory': downloadDirectory,
+    'ffmpegPath': ffmpegPath,
+    'ffprobePath': ffprobePath,
+    'cloudflaredPath': cloudflaredPath,
+    'asrBase': asrBase,
+    'asrModel': asrModel,
+    'asrLanguage': asrLanguage,
+    'audioTargetMb': audioTargetMb,
+    'qrAuto': qrAuto,
+    'qrInterval': qrInterval,
+    'qrCooldown': qrCooldown,
+    'feishuAppId': feishuAppId,
+    'feishuOpenId': feishuOpenId,
+  };
+  factory AppSettings.fromJson(Map<String, dynamic> v) => AppSettings(
+    external: v['external'] == true,
+    liveBase: v['liveBase'] ?? 'http://172.31.241.28:8443',
+    casBase: v['casBase'] ?? 'https://cas.hfut.edu.cn',
+    ssoService:
+        v['ssoService'] ?? 'http://172.31.241.28:8080/somooc/api/hgd/sso/login',
+    externalHost: v['externalHost'] ?? 'livelocal.cxmlbt-tec.top',
+    downloadDirectory: v['downloadDirectory'] ?? '',
+    ffmpegPath: v['ffmpegPath'] ?? 'ffmpeg',
+    ffprobePath: v['ffprobePath'] ?? 'ffprobe',
+    cloudflaredPath: v['cloudflaredPath'] ?? '',
+    asrBase: v['asrBase'] ?? 'https://dashscope.aliyuncs.com/api/v1',
+    asrModel: v['asrModel'] ?? 'fun-asr',
+    asrLanguage: v['asrLanguage'] ?? 'zh',
+    audioTargetMb: v['audioTargetMb'] ?? 50,
+    qrAuto: v['qrAuto'] == true,
+    qrInterval: v['qrInterval'] ?? 30,
+    qrCooldown: v['qrCooldown'] ?? 180,
+    feishuAppId: v['feishuAppId'] ?? '',
+    feishuOpenId: v['feishuOpenId'] ?? '',
+  );
+}
