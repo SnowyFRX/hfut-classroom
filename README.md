@@ -58,7 +58,12 @@ flutter build windows --release
 
 # 可选：把本机 FFmpeg、FFprobe、cloudflared 放进发布目录：
 .\tools\build.ps1 -BundleTools
+
+# 将较新的 Release 目录打包为便携 ZIP（需要 7-Zip）：
+.\tools\package.ps1
 ```
+
+便携包位于 `build\packages`，包含播放器、媒体处理工具、VC++ x64 运行库、中文启动说明、第三方许可证、文件清单和 ZIP 的 SHA256。解压后运行「启动.cmd」或 `hfut_live.exe`。打包脚本也支持 `-ReleaseDirectory`、`-OutputDirectory`、`-Name` 和 `-CrtDirectory`；重复打包时请指定新的包名。
 
 播放无需安装 MPV 或 VLC。导出媒体需要 FFmpeg/FFprobe，转写还需要 cloudflared；应用会优先查找程序目录下 `tools` 子目录，其次使用设置路径或 PATH。发布时保留整个 Release 目录中的 DLL 和 data，不要只复制 EXE。
 

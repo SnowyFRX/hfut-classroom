@@ -1,0 +1,35 @@
+Third-party components
+
+Flutter and Dart:
+  https://github.com/flutter/flutter
+  Dependency notices: data/flutter_assets/NOTICES.Z and licenses/.
+
+media_kit / media_kit_video (including the HWND routing patch):
+  https://github.com/media-kit/media-kit
+  MIT license included. The Windows patch changes message routing per window.
+
+libmpv native binary:
+  Upstream source: https://github.com/mpv-player/mpv
+  Binary supplier: https://github.com/media-kit/libmpv-win32-video-build/releases/tag/2023-09-24
+  Original archive: mpv-dev-x86_64-20230924-git-652a1dd.7z
+  Build and dependency sources: https://github.com/media-kit/libmpv-win32-video-build
+
+ANGLE graphics libraries:
+  https://chromium.googlesource.com/angle/angle
+  Binary supplier: https://github.com/alexmercerind/flutter-windows-ANGLE-OpenGL-ES/releases/tag/v1.0.1
+
+FFmpeg and FFprobe 8.1.1-full_build-www.gyan.dev:
+  GPL v3 license and the supplier's build/source documentation are included.
+  https://www.gyan.dev/ffmpeg/builds/
+  Source revision: https://github.com/FFmpeg/FFmpeg/commit/239f2c733d
+
+cloudflared 2026.5.2:
+  Apache 2.0 license included.
+  https://github.com/cloudflare/cloudflared/tree/2026.5.2
+
+Microsoft Visual C++ x64 runtime 14.44.35112:
+  Redistributable runtime DLLs copied from Microsoft.VC143.CRT.
+  https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist
+  Distributable component list included in licenses/.
+
+All component names and trademarks belong to their respective owners.
