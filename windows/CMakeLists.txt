@@ -57,6 +57,10 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# media_kit_video 2.0.1 uses one global WindowProc instance. Keep routing
+# native texture tasks to the originating window when multiple engines exist.
+include(media_kit_patch/patch.cmake)
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

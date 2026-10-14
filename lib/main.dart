@@ -8,6 +8,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:window_manager/window_manager.dart';
 import 'app_controller.dart';
 import 'models/course.dart';
+import 'models/live_playback.dart';
 import 'services/storage.dart';
 import 'ui/app_shell.dart';
 import 'ui/common.dart';
@@ -129,6 +130,12 @@ Future<void> main(List<String> args) async {
           source: MediaSource.fromJson(jsonMap(arguments['source'])),
           title: '${arguments['title'] ?? '课堂'}',
           headers: Map<String, String>.from(jsonMap(arguments['headers'])),
+          mediaHeaders: jsonMap(arguments['mediaHeaders']).map(
+            (url, headers) =>
+                MapEntry(url, Map<String, String>.from(jsonMap(headers))),
+          ),
+          strategy: LivePlaybackStrategy.parse(arguments['liveStrategy']),
+          transport: LiveTransport.parse(arguments['liveTransport']),
         ),
       ),
     );

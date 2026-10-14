@@ -58,6 +58,7 @@ class MediaSource {
   final bool live;
   final bool audio;
   final String quality;
+  final List<String> alternativeUrls;
   const MediaSource({
     required this.id,
     required this.name,
@@ -65,6 +66,7 @@ class MediaSource {
     this.live = false,
     this.audio = false,
     this.quality = '',
+    this.alternativeUrls = const [],
   });
   bool get isPpt => RegExp(r'ppt|电脑|课件', caseSensitive: false).hasMatch(name);
   Map<String, dynamic> toJson() => {
@@ -74,6 +76,7 @@ class MediaSource {
     'live': live,
     'audio': audio,
     'quality': quality,
+    'alternativeUrls': alternativeUrls,
   };
   factory MediaSource.fromJson(Map<String, dynamic> value) => MediaSource(
     id: '${value['id'] ?? ''}',
@@ -82,6 +85,9 @@ class MediaSource {
     live: value['live'] == true,
     audio: value['audio'] == true,
     quality: '${value['quality'] ?? ''}',
+    alternativeUrls: (value['alternativeUrls'] as List? ?? const [])
+        .whereType<String>()
+        .toList(),
   );
 }
 

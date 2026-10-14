@@ -380,7 +380,9 @@ class HfutApi {
     if (!uri.hasScheme) {
       return settings.rewriteUrl(_live.resolve(value).toString());
     }
-    if (!['http', 'https', 'rtmp', 'rtsp'].contains(uri.scheme)) return '';
+    if (!['http', 'https', 'rtmp', 'rtmps', 'rtsp'].contains(uri.scheme)) {
+      return '';
+    }
     return settings.rewriteUrl(value);
   }
 
@@ -393,24 +395,7 @@ class HfutApi {
         if (!resource) 'code': accessCode,
       },
     );
-    final streams = jsonList(data['itemList'])
-        .map((item) {
-          final url =
-              ['playUrl', 'url', 'httpUrl']
-                  .map((key) => '${item[key] ?? ''}')
-                  .where((url) => url.isNotEmpty)
-                  .firstOrNull ??
-              '';
-          return MediaSource(
-            id: '${item['id'] ?? url}',
-            name: '${item['name'] ?? '画面'}',
-            url: _resolveMedia(url),
-            live: true,
-            quality: '${item['stream'] ?? ''}',
-          );
-        })
-        .where((s) => s.url.isNotEmpty)
-        .toList();
+    final streams = liveSources(data, resolve: _resolveMedia);
     final resourceId =
         '${data['resourceId'] ?? course.raw['resourceId'] ?? ''}';
     if (!resource && resourceId.isNotEmpty && data['resource'] == null) {
@@ -429,6 +414,31 @@ class HfutApi {
       raw: data,
     );
   }
+
+  static List<MediaSource> liveSources(
+    Map<String, dynamic> data, {
+    required String Function(String) resolve,
+  }) => jsonList(data['itemList'])
+      .map((item) {
+        final urls = ['playUrl', 'url', 'httpUrl']
+            .map((key) => '${item[key] ?? ''}')
+            .where((url) => url.isNotEmpty)
+            .map(resolve)
+            .where((url) => url.isNotEmpty)
+            .toSet()
+            .toList();
+        final url = urls.firstOrNull ?? '';
+        return MediaSource(
+          id: '${item['id'] ?? url}',
+          name: '${item['name'] ?? '画面'}',
+          url: url,
+          alternativeUrls: urls.skip(1).toList(),
+          live: true,
+          quality: '${item['stream'] ?? ''}',
+        );
+      })
+      .where((s) => s.url.isNotEmpty)
+      .toList();
 
   static List<MediaSource> recordingSources(
     Map<String, dynamic> detail, {

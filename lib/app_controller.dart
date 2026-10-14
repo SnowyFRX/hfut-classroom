@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'models/course.dart';
 import 'models/academic_course.dart';
 import 'models/settings.dart';
+import 'models/live_playback.dart';
 import 'services/hfut_api.dart';
 import 'services/job_queue.dart';
 import 'services/playback.dart';
@@ -40,7 +41,11 @@ class AppController extends ChangeNotifier {
   final Map<String, Future<CourseDetail>> _pendingDetails = {};
   AppController(this.storage, this.settings, {this.demo = false, HfutApi? api})
     : api = api ?? HfutApi(settings) {
-    playback = PlaybackController(this.api);
+    playback = PlaybackController(
+      this.api,
+      liveStrategy: settings.liveStrategy,
+      liveTransport: settings.liveTransport,
+    );
     jobs = JobQueue(storage, this.api, settings);
     qr = QrNotifier(storage, playback, settings, (text) {
       message = text;
@@ -317,7 +322,22 @@ class AppController extends ChangeNotifier {
     qr.restart();
     message = changedServer ? '服务地址已更新，请重新登录' : '设置已保存';
     _notify();
+    await playback.updateLivePolicy(
+      updated.liveStrategy,
+      updated.liveTransport,
+    );
   }
+
+  Future<void> setLivePolicy(
+    LivePlaybackStrategy strategy,
+    LiveTransport transport,
+  ) => saveSettings(
+    AppSettings.fromJson({
+      ...settings.toJson(),
+      'liveStrategy': strategy.name,
+      'liveTransport': transport.name,
+    }),
+  );
 
   Future<void> logout() async {
     _generation++;

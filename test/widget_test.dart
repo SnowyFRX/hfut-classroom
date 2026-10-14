@@ -5,6 +5,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:hfut_live/app_controller.dart';
 import 'package:hfut_live/main.dart';
 import 'package:hfut_live/models/settings.dart';
+import 'package:hfut_live/models/live_playback.dart';
 import 'package:hfut_live/services/storage.dart';
 
 class MemoryStorage extends AppStorage {
@@ -53,6 +54,16 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.tap(find.text('月历'));
       await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      app.navigate(1);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('直播：低延时'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('均衡'));
+      await tester.pumpAndSettle();
+      expect(app.settings.liveStrategy, LivePlaybackStrategy.balanced);
+      expect(app.playback.liveStrategy, LivePlaybackStrategy.balanced);
+      expect(find.text('直播：均衡'), findsOneWidget);
       expect(tester.takeException(), isNull);
       app.navigate(2);
       await tester.pumpAndSettle();

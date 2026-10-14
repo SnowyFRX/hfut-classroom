@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import '../app_controller.dart';
 import '../models/settings.dart';
+import '../models/live_playback.dart';
 import 'common.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -20,10 +21,14 @@ class _SettingsPageState extends State<SettingsPage> {
   bool qrAuto = false;
   bool saving = false;
   bool secretsReady = false;
+  late LivePlaybackStrategy liveStrategy;
+  late LiveTransport liveTransport;
   @override
   void initState() {
     super.initState();
     final s = widget.app.settings;
+    liveStrategy = s.liveStrategy;
+    liveTransport = s.liveTransport;
     external = s.external;
     qrAuto = s.qrAuto;
     final values = s.toJson();
@@ -147,6 +152,42 @@ class _SettingsPageState extends State<SettingsPage> {
       Expanded(
         child: ListView(
           children: [
+            section('直播播放策略', Icons.speed, [
+              row([
+                DropdownButtonFormField<LivePlaybackStrategy>(
+                  initialValue: liveStrategy,
+                  decoration: const InputDecoration(labelText: '默认策略'),
+                  items: LivePlaybackStrategy.values
+                      .map(
+                        (s) => DropdownMenuItem(value: s, child: Text(s.label)),
+                      )
+                      .toList(),
+                  onChanged: saving
+                      ? null
+                      : (s) => setState(() => liveStrategy = s!),
+                ),
+                DropdownButtonFormField<LiveTransport>(
+                  initialValue: liveTransport,
+                  decoration: const InputDecoration(labelText: '直播协议'),
+                  items: LiveTransport.values
+                      .map(
+                        (s) => DropdownMenuItem(value: s, child: Text(s.label)),
+                      )
+                      .toList(),
+                  onChanged: saving
+                      ? null
+                      : (s) => setState(() => liveTransport = s!),
+                ),
+              ]),
+              Text(
+                liveStrategy.description,
+                style: const TextStyle(color: mutedText, fontSize: 12),
+              ),
+              const Text(
+                '保存后会重新连接正在播放的内置直播。独立窗口可单独设置；回放不受影响。HLS 分片及服务器产生的延时无法仅靠客户端消除。',
+                style: TextStyle(color: mutedText, fontSize: 12),
+              ),
+            ]),
             section('连接学校平台', Icons.lan_outlined, [
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
@@ -294,6 +335,8 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       await widget.app.saveSettings(
         AppSettings(
+          liveStrategy: liveStrategy,
+          liveTransport: liveTransport,
           external: external,
           liveBase: value('liveBase'),
           casBase: value('casBase'),

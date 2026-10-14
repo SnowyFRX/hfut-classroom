@@ -1,4 +1,8 @@
+import 'live_playback.dart';
+
 class AppSettings {
+  LivePlaybackStrategy liveStrategy;
+  LiveTransport liveTransport;
   bool external;
   String liveBase;
   String casBase;
@@ -18,6 +22,8 @@ class AppSettings {
   String feishuAppId;
   String feishuOpenId;
   AppSettings({
+    this.liveStrategy = LivePlaybackStrategy.lowLatency,
+    this.liveTransport = LiveTransport.auto,
     this.external = false,
     this.liveBase = 'http://172.31.241.28:8443',
     this.casBase = 'https://cas.hfut.edu.cn',
@@ -64,6 +70,8 @@ class AppSettings {
   }
 
   Map<String, dynamic> toJson() => {
+    'liveStrategy': liveStrategy.name,
+    'liveTransport': liveTransport.name,
     'external': external,
     'liveBase': liveBase,
     'casBase': casBase,
@@ -84,6 +92,8 @@ class AppSettings {
     'feishuOpenId': feishuOpenId,
   };
   factory AppSettings.fromJson(Map<String, dynamic> v) => AppSettings(
+    liveStrategy: LivePlaybackStrategy.parse(v['liveStrategy']),
+    liveTransport: LiveTransport.parse(v['liveTransport']),
     external: v['external'] == true,
     liveBase: v['liveBase'] ?? 'http://172.31.241.28:8443',
     casBase: v['casBase'] ?? 'https://cas.hfut.edu.cn',
