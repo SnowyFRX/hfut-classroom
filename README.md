@@ -59,11 +59,15 @@ flutter build windows --release
 # 可选：把本机 FFmpeg、FFprobe、cloudflared 放进发布目录：
 .\tools\build.ps1 -BundleTools
 
-# 将较新的 Release 目录打包为便携 ZIP（需要 7-Zip）：
+# 将较新的 Release 目录打包为高压缩率 7z（需要 7-Zip）：
 .\tools\package.ps1
 ```
 
-便携包位于 `build\packages`，包含播放器、媒体处理工具、VC++ x64 运行库、中文启动说明、第三方许可证、文件清单和 ZIP 的 SHA256。解压后运行「启动.cmd」或 `hfut_live.exe`。打包脚本也支持 `-ReleaseDirectory`、`-OutputDirectory`、`-Name` 和 `-CrtDirectory`；重复打包时请指定新的包名。
+便携包位于 `build\packages`，包含播放器、媒体处理工具、VC++ x64 运行库、中文启动说明、第三方许可证、文件清单和压缩包的 SHA256。解压后运行「启动.cmd」或 `hfut_live.exe`。打包脚本支持 `-ReleaseDirectory`、`-OutputDirectory`、`-Name`、`-CrtDirectory` 和 `-Format zip/7z/both`；重复打包时请指定新的包名。
+
+小体积构建使用独立 Dart 符号文件与编译内核图标分析，保留真正使用的图标。`tools/build-compact-media.sh` 在 Ubuntu/WSL 中交叉编译 FFmpeg 8.1.1 与 LAME 3.100，保留原生解复用器、解码器、MP4 封装、网络协议、必要的音频滤镜及 MP3 编码；不包含项目未使用的视频编码器、设备采集与额外滤镜。需要 `gcc-mingw-w64-x86-64-posix make nasm pkg-config libz-mingw-w64-dev`。下载源码并按脚本内固定 SHA256 校验后，将输出目录及下载目录作为两个参数传入。构建工作目录在输出磁盘中，建议使用空间充足的磁盘。
+
+打包定制工具时用 `-MediaToolsDirectory <输出目录>\bin`，脚本同时复制所需 DLL、许可证与构建说明。可运行 `dart run tools/verify_compact_media.dart <定制工具目录> <完整 FFmpeg.exe> <验证输出目录>` 验证探测、转换、原码导出及认证 HTTP/HLS。云端转写仍使用官方签名 cloudflared；不需要首次联网下载工具。
 
 播放无需安装 MPV 或 VLC。导出媒体需要 FFmpeg/FFprobe，转写还需要 cloudflared；应用会优先查找程序目录下 `tools` 子目录，其次使用设置路径或 PATH。发布时保留整个 Release 目录中的 DLL 和 data，不要只复制 EXE。
 

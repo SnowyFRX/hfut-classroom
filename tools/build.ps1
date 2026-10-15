@@ -20,7 +20,8 @@ function Invoke-FlutterChecked {
 Invoke-FlutterChecked @('pub', 'get')
 Invoke-FlutterChecked @('analyze')
 if (-not $SkipTests) { Invoke-FlutterChecked @('test') }
-Invoke-FlutterChecked @('build', 'windows', '--release')
+Invoke-FlutterChecked @('build', 'windows', '--release', '--split-debug-info', (Join-Path $projectDirectory 'build\symbols'))
+& (Join-Path $PSScriptRoot 'subset-icons.ps1') -ProjectDirectory $projectDirectory -FlutterPath $FlutterPath
 $releaseDirectory = Join-Path $projectDirectory 'build\windows\x64\runner\Release'
 if ($BundleTools) {
     $toolDirectory = Join-Path $releaseDirectory 'tools'

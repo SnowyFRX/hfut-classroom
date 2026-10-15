@@ -6,6 +6,11 @@ $applicationCandidates = @(
     (Join-Path $releaseDirectory 'hfut_live.exe'),
     (Join-Path $projectDirectory 'build\windows\x64\runner\LowLatencyRelease\hfut_live.exe')
 )
+$latestReleasePointer = Join-Path $projectDirectory 'build\latest-release.txt'
+if (Test-Path -LiteralPath $latestReleasePointer) {
+    $latestDirectory = (Get-Content -LiteralPath $latestReleasePointer -Raw).Trim()
+    if ($latestDirectory) { $applicationCandidates += Join-Path $latestDirectory 'hfut_live.exe' }
+}
 $application = Get-Item -LiteralPath $applicationCandidates -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
 if (-not $application) {
