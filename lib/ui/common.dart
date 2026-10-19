@@ -1,19 +1,23 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../models/course.dart';
+import '../models/appearance.dart';
+export '../models/appearance.dart' show PaletteContext, courseAppearanceKey;
 
-const accent = Color(0xff8da8ff);
-const surface = Color(0xff141e2e);
-const mutedText = Color(0xff91a0b9);
-const lineColor = Color(0xff283449);
+const accent = Color(0xff405e4e);
+const surface = Color(0xffffffff);
+const canvas = Color(0xfff5f5f2);
+const ink = Color(0xff242923);
+const mutedText = Color(0xff6a7069);
+const lineColor = Color(0xffdfe2db);
+const errorColor = Color(0xffa13f32);
+const successColor = Color(0xff3f6952);
 
 void toast(BuildContext context, String text, {bool error = false}) {
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(
       content: Text(text),
-      backgroundColor: error
-          ? const Color(0xff833c4c)
-          : const Color(0xff263a56),
+      backgroundColor: error ? context.palette.errorColor : context.palette.ink,
     ),
   );
 }
@@ -32,12 +36,28 @@ Future<void> guarded(
 String timeLabel(Course course) => course.start == null
     ? '时间待确认'
     : '${DateFormat('HH:mm').format(course.start!)} – ${course.end == null ? '--:--' : DateFormat('HH:mm').format(course.end!)}';
-Color courseColor(Course course) => [
-  const Color(0xff8da8ff),
-  const Color(0xff6ed3b5),
-  const Color(0xffc8a5ef),
-  const Color(0xffffbd85),
-][course.subject.codeUnits.fold(0, (a, b) => a + b) % 4];
+Color courseColor(BuildContext context, Course course) {
+  final chosen = context.palette.courseColors[courseAppearanceKey(course)];
+  if (chosen != null) {
+    final hsl = HSLColor.fromColor(Color(chosen));
+    return hsl
+        .withLightness(
+          Theme.of(context).brightness == Brightness.dark
+              ? hsl.lightness.clamp(.6, .85)
+              : hsl.lightness.clamp(.2, .45),
+        )
+        .toColor();
+  }
+  final color = [
+    const Color(0xff47664e),
+    const Color(0xff665d45),
+    const Color(0xff53616b),
+    const Color(0xff78584b),
+  ][course.subject.codeUnits.fold(0, (a, b) => a + b) % 4];
+  return Theme.of(context).brightness == Brightness.dark
+      ? Color.lerp(color, const Color(0xffe5e9da), .5)!
+      : color;
+}
 
 class Panel extends StatelessWidget {
   final Widget child;
@@ -51,9 +71,23 @@ class Panel extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: padding,
     decoration: BoxDecoration(
-      color: surface,
-      borderRadius: BorderRadius.circular(16),
-      border: Border.all(color: lineColor.withValues(alpha: .6)),
+      color: context.palette.panel,
+      borderRadius: BorderRadius.circular(6),
+      border: Border.all(color: context.palette.lineColor),
+    ),
+    child: child,
+  );
+}
+
+class ToolbarSurface extends StatelessWidget {
+  final Widget child;
+  const ToolbarSurface({super.key, required this.child});
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    decoration: BoxDecoration(
+      color: context.palette.panel,
+      borderRadius: BorderRadius.circular(5),
     ),
     child: child,
   );
@@ -73,32 +107,29 @@ class EmptyState extends StatelessWidget {
   });
   @override
   Widget build(BuildContext context) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              color: accent.withValues(alpha: .08),
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Icon(icon, size: 36, color: accent),
+    child: SingleChildScrollView(
+      child: Padding(
+        padding: EdgeInsets.all(24),
+        child: ToolbarSurface(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 32, color: context.palette.mutedText),
+              SizedBox(height: 18),
+              Text(
+                title,
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+              ),
+              SizedBox(height: 8),
+              Text(
+                detail,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: context.palette.mutedText, height: 1.6),
+              ),
+              if (action != null) ...[SizedBox(height: 20), action!],
+            ],
           ),
-          const SizedBox(height: 18),
-          Text(
-            title,
-            style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            detail,
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: mutedText, height: 1.6),
-          ),
-          if (action != null) ...[const SizedBox(height: 20), action!],
-        ],
+        ),
       ),
     ),
   );
@@ -110,12 +141,12 @@ class StatusBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = switch (course.status) {
-      2 => const Color(0xff6ed3b5),
-      1 => accent,
-      _ => mutedText,
+      2 => context.palette.successColor,
+      1 => context.palette.accent,
+      _ => context.palette.mutedText,
     };
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: color.withValues(alpha: .1),
         borderRadius: BorderRadius.circular(6),
@@ -135,19 +166,27 @@ class StatusBadge extends StatelessWidget {
 class CourseCard extends StatelessWidget {
   final Course course;
   final VoidCallback onTap;
-  const CourseCard({super.key, required this.course, required this.onTap});
+  final Widget? actions;
+  final bool hidden;
+  const CourseCard({
+    super.key,
+    required this.course,
+    required this.onTap,
+    this.actions,
+    this.hidden = false,
+  });
   @override
   Widget build(BuildContext context) => Material(
-    color: surface,
-    borderRadius: BorderRadius.circular(14),
+    color: context.palette.panel,
+    borderRadius: BorderRadius.circular(6),
     child: InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(6),
       child: Container(
-        padding: const EdgeInsets.all(18),
+        padding: EdgeInsets.all(18),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: lineColor),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: context.palette.lineColor),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -156,42 +195,58 @@ class CourseCard extends StatelessWidget {
             Row(
               children: [
                 Icon(
-                  course.status == 2 ? Icons.sensors : Icons.school_outlined,
-                  color: courseColor(course),
+                  hidden
+                      ? Icons.visibility_off_outlined
+                      : course.status == 2
+                      ? Icons.sensors
+                      : Icons.school_outlined,
+                  color: courseColor(context, course),
                   size: 22,
                 ),
-                const Spacer(),
+                Spacer(),
                 StatusBadge(course),
+                if (actions != null) ...[SizedBox(width: 8), actions!],
               ],
             ),
-            const SizedBox(height: 16),
+            SizedBox(height: 16),
             Text(
               course.subject,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
             ),
-            const SizedBox(height: 6),
+            SizedBox(height: 6),
             Text(
               '${course.teacher} · ${course.classroom}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: mutedText, fontSize: 12),
+              style: TextStyle(color: context.palette.mutedText, fontSize: 12),
             ),
-            const SizedBox(height: 18),
+            SizedBox(height: 18),
             Row(
               children: [
-                const Icon(Icons.schedule, size: 14, color: mutedText),
-                const SizedBox(width: 5),
+                Icon(
+                  Icons.schedule,
+                  size: 14,
+                  color: context.palette.mutedText,
+                ),
+                SizedBox(width: 5),
                 Expanded(
                   child: Text(
                     course.start == null
                         ? '时间待确认'
                         : '${DateFormat('MM/dd').format(course.start!)}  ${timeLabel(course)}',
-                    style: const TextStyle(color: mutedText, fontSize: 12),
+                    style: TextStyle(
+                      color: context.palette.mutedText,
+                      fontSize: 12,
+                    ),
                   ),
                 ),
-                const Icon(Icons.arrow_forward, color: accent, size: 17),
+                Icon(
+                  Icons.arrow_forward,
+                  color: context.palette.accent,
+                  size: 17,
+                ),
               ],
             ),
           ],

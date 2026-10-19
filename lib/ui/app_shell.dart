@@ -1,13 +1,22 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:window_manager/window_manager.dart';
 import '../app_controller.dart';
+import '../models/appearance.dart';
+import '../services/platform_support.dart';
 import 'calendar_page.dart';
 import 'common.dart';
 import 'course_dialog.dart';
 import 'jobs_page.dart';
 import 'library_page.dart';
 import 'login_dialog.dart';
+import 'page_transition.dart';
+import 'phone_ui.dart';
 import 'settings_page.dart';
 import 'workspace_page.dart';
+
+const classroomTitle = '工大课堂直播姬';
 
 class AppShell extends StatelessWidget {
   final AppController app;
@@ -15,408 +24,703 @@ class AppShell extends StatelessWidget {
   static const names = ['课程日历', '播放工作台', '回放资料库', '下载与转写', '设置'];
   static const icons = [
     Icons.calendar_month_outlined,
-    Icons.grid_view_outlined,
+    Icons.play_circle_outline,
     Icons.video_library_outlined,
     Icons.download_outlined,
     Icons.tune,
   ];
-  static const subtitles = [
-    '历史课堂与未来安排，在同一张日历里',
-    '让课堂的每一个视角，都在你的眼前',
-    '回到课堂，重新理解每一个知识点',
-    '保存课堂，把声音变成可检索的知识',
-    '按你的学习习惯，配置课堂工作台',
-  ];
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: app,
-    builder: (context, _) => Scaffold(
-      body: LayoutBuilder(
-        builder: (context, bounds) {
-          final compact = bounds.maxWidth < 1080;
-          return Row(
-            children: [
-              Container(
-                width: compact ? 78 : 220,
-                decoration: const BoxDecoration(
-                  color: Color(0xff101827),
-                  border: Border(right: BorderSide(color: lineColor)),
-                ),
-                child: Column(
+  Widget build(BuildContext context) => CallbackShortcuts(
+    bindings: {
+      const SingleActivator(LogicalKeyboardKey.keyR, control: true): () {
+        if (!app.busy && !app.restoringSession) app.refresh();
+      },
+      for (var i = 0; i < names.length; i++)
+        SingleActivator(
+          [
+            LogicalKeyboardKey.digit1,
+            LogicalKeyboardKey.digit2,
+            LogicalKeyboardKey.digit3,
+            LogicalKeyboardKey.digit4,
+            LogicalKeyboardKey.digit5,
+          ][i],
+          alt: true,
+        ): () =>
+            app.navigate(i),
+    },
+    child: Focus(
+      autofocus: true,
+      child: AnimatedBuilder(
+        animation: app,
+        child: _DesktopBackground(app: app),
+        builder: (context, background) {
+          final p = context.palette;
+          if (MediaQuery.sizeOf(context).width < 760 || !AppPlatform.desktop) {
+            return _MobileShell(app: app, background: background!);
+          }
+          return Scaffold(
+            backgroundColor: p.canvas,
+            body: Stack(
+              fit: StackFit.expand,
+              children: [
+                background!,
+                Column(
                   children: [
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        compact ? 18 : 22,
-                        28,
-                        18,
-                        28,
-                      ),
+                    _WindowHeader(app: app),
+                    if (app.busy) const LinearProgressIndicator(minHeight: 2),
+                    Expanded(
                       child: Row(
                         children: [
                           Container(
-                            width: 40,
-                            height: 40,
+                            width: 164,
                             decoration: BoxDecoration(
-                              gradient: const LinearGradient(
-                                colors: [Color(0xff809ffe), Color(0xffb4b0fb)],
+                              color: p.panel,
+                              border: Border(
+                                right: BorderSide(
+                                  color: p.lineColor.withValues(alpha: .65),
+                                ),
                               ),
-                              borderRadius: BorderRadius.circular(12),
                             ),
-                            child: const Icon(
-                              Icons.school_outlined,
-                              color: Color(0xff142038),
-                              size: 24,
-                            ),
-                          ),
-                          if (!compact) ...[
-                            const SizedBox(width: 12),
-                            const Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                Text(
-                                  '工大课堂',
-                                  style: TextStyle(
-                                    fontSize: 19,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 1,
-                                  ),
-                                ),
-                                SizedBox(height: 3),
-                                Text(
-                                  'CLASSROOM DESK',
-                                  style: TextStyle(
-                                    fontSize: 8,
-                                    color: mutedText,
-                                    letterSpacing: 1.5,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    if (!compact)
-                      const Padding(
-                        padding: EdgeInsets.only(left: 24, bottom: 12),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            '学习空间',
-                            style: TextStyle(
-                              color: mutedText,
-                              fontSize: 10,
-                              letterSpacing: 2,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ...List.generate(
-                      names.length,
-                      (i) => Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 4,
-                        ),
-                        child: Tooltip(
-                          message: compact ? names[i] : '',
-                          child: Material(
-                            color: app.page == i
-                                ? accent.withValues(alpha: .14)
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(10),
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(10),
-                              onTap: () => app.navigate(i),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 15,
-                                ),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      icons[i],
-                                      size: 21,
-                                      color: app.page == i ? accent : mutedText,
+                                const SizedBox(height: 12),
+                                ...List.generate(
+                                  names.length,
+                                  (i) => Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
                                     ),
-                                    if (!compact) ...[
-                                      const SizedBox(width: 13),
-                                      Text(
-                                        names[i],
-                                        style: TextStyle(
-                                          color: app.page == i
-                                              ? Colors.white
-                                              : mutedText,
-                                          fontWeight: app.page == i
-                                              ? FontWeight.w600
-                                              : FontWeight.normal,
-                                          fontSize: 13,
-                                        ),
-                                      ),
-                                      if (i == 3 &&
-                                          app.jobs.jobs.any(
-                                            (j) => j.active,
-                                          )) ...[
-                                        const Spacer(),
-                                        Container(
-                                          width: 6,
-                                          height: 6,
-                                          decoration: const BoxDecoration(
-                                            color: accent,
-                                            shape: BoxShape.circle,
+                                    child: Tooltip(
+                                      message: '${names[i]} · Alt+${i + 1}',
+                                      child: Material(
+                                        color: app.page == i
+                                            ? p.accent.withValues(alpha: .18)
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(5),
+                                        child: InkWell(
+                                          borderRadius: BorderRadius.circular(
+                                            5,
+                                          ),
+                                          onTap: () => app.navigate(i),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 12,
+                                              vertical: 12,
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                Icon(
+                                                  icons[i],
+                                                  size: 20,
+                                                  color: app.page == i
+                                                      ? p.accent
+                                                      : p.mutedText,
+                                                ),
+                                                const SizedBox(width: 10),
+                                                Expanded(
+                                                  child: Text(
+                                                    names[i],
+                                                    style: TextStyle(
+                                                      fontSize: 13,
+                                                      fontWeight: app.page == i
+                                                          ? FontWeight.w600
+                                                          : FontWeight.normal,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (i == 3)
+                                                  ListenableBuilder(
+                                                    listenable: app.jobs,
+                                                    builder: (_, __) =>
+                                                        app.jobs.jobs.any(
+                                                          (j) => j.active,
+                                                        )
+                                                        ? Icon(
+                                                            Icons.circle,
+                                                            size: 5,
+                                                            color: p.accent,
+                                                          )
+                                                        : const SizedBox.shrink(),
+                                                  ),
+                                              ],
+                                            ),
                                           ),
                                         ),
-                                      ],
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const Spacer(),
-                    if (!compact)
-                      Padding(
-                        padding: const EdgeInsets.all(18),
-                        child: Container(
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: surface,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Icon(
-                                    app.demo
-                                        ? Icons.science_outlined
-                                        : Icons.lan_outlined,
-                                    size: 15,
-                                    color: accent,
-                                  ),
-                                  const SizedBox(width: 7),
-                                  Text(
-                                    app.demo
-                                        ? '演示模式'
-                                        : app.settings.external
-                                        ? '外网代理'
-                                        : '校园直连',
-                                    style: const TextStyle(fontSize: 12),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 7),
-                              Text(
-                                app.demo
-                                    ? '界面预览 · 示例课程'
-                                    : app.connected
-                                    ? '学校会话已连接'
-                                    : '登录后同步课程',
-                                style: const TextStyle(
-                                  color: mutedText,
-                                  fontSize: 10,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 22),
-                      child: Text(
-                        compact ? '1.0' : 'HFUT · 课堂工作台 1.0',
-                        style: const TextStyle(color: mutedText, fontSize: 10),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: Padding(
-                  padding: EdgeInsets.all(compact ? 20 : 30),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  names[app.page],
-                                  style: const TextStyle(
-                                    fontSize: 28,
-                                    fontWeight: FontWeight.w600,
-                                    letterSpacing: .5,
+                                      ),
+                                    ),
                                   ),
                                 ),
-                                const SizedBox(height: 7),
-                                Text(
-                                  subtitles[app.page],
-                                  style: const TextStyle(
-                                    color: mutedText,
-                                    fontSize: 12,
-                                  ),
-                                ),
+                                const Spacer(),
                               ],
                             ),
                           ),
-                          if (app.page == 1 && app.playback.tiles.isNotEmpty)
-                            IconButton(
-                              tooltip: '立即检测 PPT 二维码',
-                              onPressed: () => guarded(
-                                context,
-                                () => app.qr.detect(force: true),
-                              ),
-                              icon: const Icon(
-                                Icons.qr_code_scanner_outlined,
-                                color: accent,
-                              ),
-                            ),
-                          IconButton(
-                            onPressed: app.busy || !app.connected && !app.demo
-                                ? null
-                                : () => app.refresh(),
-                            tooltip: '同步课程',
-                            icon: const Icon(Icons.sync, size: 21),
-                          ),
-                          const SizedBox(width: 12),
-                          app.connected
-                              ? PopupMenuButton<String>(
-                                  onSelected: (_) =>
-                                      guarded(context, app.logout),
-                                  itemBuilder: (_) => const [
-                                    PopupMenuItem(
-                                      value: 'logout',
-                                      child: Text('退出登录'),
-                                    ),
-                                  ],
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 13,
-                                      vertical: 10,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: surface,
-                                      borderRadius: BorderRadius.circular(10),
-                                      border: Border.all(color: lineColor),
+                          Expanded(
+                            child: Column(
+                              children: [
+                                if (app.error.isNotEmpty)
+                                  Container(
+                                    color: p.errorColor.withValues(alpha: .1),
+                                    padding: const EdgeInsets.fromLTRB(
+                                      16,
+                                      4,
+                                      4,
+                                      4,
                                     ),
                                     child: Row(
                                       children: [
-                                        const Icon(
-                                          Icons.person_outline,
+                                        Icon(
+                                          Icons.error_outline,
                                           size: 18,
-                                          color: accent,
+                                          color: p.errorColor,
                                         ),
-                                        const SizedBox(width: 7),
-                                        Text(
-                                          app.username.isEmpty
-                                              ? '已连接'
-                                              : app.username,
-                                          style: const TextStyle(fontSize: 12),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: SelectableText(
+                                            app.error,
+                                            maxLines: 3,
+                                            style: TextStyle(
+                                              color: p.errorColor,
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                        ),
+                                        IconButton(
+                                          tooltip: '收起提示',
+                                          onPressed: app.dismissError,
+                                          icon: const Icon(
+                                            Icons.close,
+                                            size: 16,
+                                          ),
                                         ),
                                       ],
                                     ),
                                   ),
-                                )
-                              : OutlinedButton.icon(
-                                  onPressed: () {
-                                    app.leaveDemo();
-                                    showLogin(context, app);
-                                  },
-                                  icon: const Icon(
-                                    Icons.person_outline,
-                                    size: 18,
+                                Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      20,
+                                      16,
+                                      20,
+                                      16,
+                                    ),
+                                    child: !app.ready
+                                        ? const Center(
+                                            child: CircularProgressIndicator(),
+                                          )
+                                        : _PageHost(app: app),
                                   ),
-                                  label: Text(app.demo ? '连接真实账号' : '连接账号'),
                                 ),
-                        ],
-                      ),
-                      const SizedBox(height: 24),
-                      if (app.busy) ...[
-                        const LinearProgressIndicator(minHeight: 2),
-                        const SizedBox(height: 8),
-                      ],
-                      Expanded(
-                        child: !app.ready
-                            ? const Center(child: CircularProgressIndicator())
-                            : IndexedStack(
-                                index: app.page,
-                                children: [
-                                  CalendarPage(
-                                    app: app,
-                                    onOpen: (c) => showCourse(context, app, c),
-                                  ),
-                                  WorkspacePage(
-                                    app: app,
-                                    onOpen: (c) => showCourse(context, app, c),
-                                  ),
-                                  LibraryPage(
-                                    app: app,
-                                    onOpen: (c) => showCourse(context, app, c),
-                                  ),
-                                  JobsPage(app: app),
-                                  SettingsPage(app: app),
-                                ],
-                              ),
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Icon(
-                            app.error.isNotEmpty
-                                ? Icons.error_outline
-                                : app.connected
-                                ? Icons.check_circle_outline
-                                : Icons.info_outline,
-                            size: 13,
-                            color: app.error.isNotEmpty
-                                ? const Color(0xffffa3a3)
-                                : mutedText,
-                          ),
-                          const SizedBox(width: 7),
-                          Expanded(
-                            child: Text(
-                              app.error.isNotEmpty
-                                  ? app.error
-                                  : app.message.isEmpty
-                                  ? app.connected
-                                        ? '连接正常'
-                                        : '课程缓存可离线查看；播放和同步需要登录'
-                                  : app.message,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: app.error.isNotEmpty
-                                    ? const Color(0xffffa3a3)
-                                    : mutedText,
-                                fontSize: 10,
-                              ),
-                            ),
-                          ),
-                          Text(
-                            '${app.courses.length} 条课堂记录',
-                            style: const TextStyle(
-                              color: mutedText,
-                              fontSize: 10,
+                              ],
                             ),
                           ),
                         ],
                       ),
-                    ],
-                  ),
+                    ),
+                    _StatusBar(app: app),
+                  ],
                 ),
-              ),
-            ],
+              ],
+            ),
           );
         },
       ),
     ),
   );
+}
+
+class _MobileShell extends StatelessWidget {
+  final AppController app;
+  final Widget background;
+  const _MobileShell({required this.app, required this.background});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return PopScope(
+      canPop: app.page == 0,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) app.navigate(0);
+      },
+      child: Scaffold(
+        backgroundColor: p.canvas,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            background,
+            SafeArea(
+              bottom: false,
+              child: Column(
+                children: [
+                  Container(
+                    height: phoneLayout(context) ? 54 : 58,
+                    padding: const EdgeInsets.only(left: 16, right: 4),
+                    color: p.panel,
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              if (!phoneLayout(context))
+                                Text(
+                                  classroomTitle,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: p.mutedText,
+                                  ),
+                                ),
+                              Text(
+                                AppShell.names[app.page],
+                                style: const TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip:
+                              Theme.of(context).brightness == Brightness.dark
+                              ? '切换亮色'
+                              : '切换暗色',
+                          onPressed: () => app.setAppearance(
+                            app.appearance.copyWith(
+                              mode:
+                                  Theme.of(context).brightness ==
+                                      Brightness.dark
+                                  ? ThemeMode.light
+                                  : ThemeMode.dark,
+                            ),
+                          ),
+                          icon: Icon(
+                            Theme.of(context).brightness == Brightness.dark
+                                ? Icons.light_mode_outlined
+                                : Icons.dark_mode_outlined,
+                            size: 21,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '同步课程',
+                          onPressed: app.busy || app.restoringSession
+                              ? null
+                              : () => guarded(context, app.refresh),
+                          icon: const Icon(Icons.sync, size: 22),
+                        ),
+                        if (app.connected)
+                          PopupMenuButton<String>(
+                            tooltip: '账号',
+                            icon: const Icon(Icons.person_outline, size: 22),
+                            onSelected: (_) => guarded(context, app.logout),
+                            itemBuilder: (_) => [
+                              PopupMenuItem(
+                                enabled: false,
+                                child: Text(
+                                  app.username.isEmpty ? '已登录' : app.username,
+                                ),
+                              ),
+                              const PopupMenuItem(
+                                value: 'logout',
+                                child: Text('退出登录'),
+                              ),
+                            ],
+                          )
+                        else
+                          IconButton(
+                            tooltip: '连接账号',
+                            onPressed: !app.ready || app.restoringSession
+                                ? null
+                                : () {
+                                    app.leaveDemo();
+                                    showLogin(context, app);
+                                  },
+                            icon: const Icon(Icons.person_outline, size: 22),
+                          ),
+                      ],
+                    ),
+                  ),
+                  SizedBox(
+                    height: 2,
+                    child: app.busy
+                        ? const LinearProgressIndicator(minHeight: 2)
+                        : null,
+                  ),
+                  if (app.error.isNotEmpty)
+                    Container(
+                      color: p.errorColor.withValues(alpha: .1),
+                      padding: const EdgeInsets.only(left: 12),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              app.error,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: p.errorColor,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: app.dismissError,
+                            tooltip: '收起提示',
+                            icon: const Icon(Icons.close, size: 18),
+                          ),
+                        ],
+                      ),
+                    ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+                      child: app.ready
+                          ? LayoutBuilder(
+                              builder: (context, bounds) =>
+                                  (!phoneLayout(context) &&
+                                          bounds.maxHeight < 440 ||
+                                      app.page == 3 && bounds.maxHeight < 360)
+                                  ? SingleChildScrollView(
+                                      primary: false,
+                                      child: SizedBox(
+                                        height: bounds.maxHeight.clamp(
+                                          440,
+                                          double.infinity,
+                                        ),
+                                        child: _PageHost(app: app),
+                                      ),
+                                    )
+                                  : _PageHost(app: app),
+                            )
+                          : const Center(child: CircularProgressIndicator()),
+                    ),
+                  ),
+                  if (MediaQuery.viewInsetsOf(context).bottom == 0)
+                    NavigationBar(
+                      height: 64,
+                      backgroundColor: p.panel,
+                      surfaceTintColor: Colors.transparent,
+                      indicatorColor: p.accent.withValues(alpha: .16),
+                      selectedIndex: app.page,
+                      onDestinationSelected: app.navigate,
+                      destinations: [
+                        for (var i = 0; i < AppShell.names.length; i++)
+                          NavigationDestination(
+                            icon: Icon(AppShell.icons[i], size: 22),
+                            label: const ['课程', '播放', '回放', '任务', '设置'][i],
+                          ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DesktopBackground extends StatelessWidget {
+  final AppController app;
+  const _DesktopBackground({required this.app});
+  @override
+  Widget build(BuildContext context) =>
+      ValueListenableBuilder<AppearanceSettings>(
+        valueListenable: app.appearanceChanges,
+        builder: (context, value, _) => RepaintBoundary(
+          child: SizedBox.expand(
+            child:
+                value.background == AppBackground.image &&
+                    value.imagePath.isNotEmpty
+                ? Opacity(
+                    key: const ValueKey('wallpaper-strength'),
+                    opacity: value.imageOpacity,
+                    child: Image.file(
+                      File(value.imagePath),
+                      key: ValueKey(value.imagePath),
+                      fit: BoxFit.cover,
+                      cacheWidth: 1920,
+                      errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ),
+      );
+}
+
+class _WindowHeader extends StatelessWidget {
+  final AppController app;
+  const _WindowHeader({required this.app});
+  Future<void> _maximize() async {
+    if (await windowManager.isMaximized()) {
+      await windowManager.unmaximize();
+    } else {
+      await windowManager.maximize();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Container(
+      height: 46,
+      decoration: BoxDecoration(
+        color: p.panel,
+        border: Border(
+          bottom: BorderSide(color: p.lineColor.withValues(alpha: .6)),
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanStart: (_) => windowManager.startDragging(),
+              onDoubleTap: () => guarded(context, _maximize),
+              child: Padding(
+                padding: const EdgeInsets.only(left: 18),
+                child: Row(
+                  children: [
+                    const Text(
+                      classroomTitle,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(width: 18),
+                    AnimatedSwitcher(
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 160),
+                      child: Text(
+                        AppShell.names[app.page],
+                        key: ValueKey(app.page),
+                        style: TextStyle(fontSize: 12, color: p.mutedText),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (app.demo)
+            Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: Text(
+                '示例数据',
+                style: TextStyle(fontSize: 11, color: p.mutedText),
+              ),
+            ),
+          if (app.page == 1 && app.playback.tiles.isNotEmpty)
+            IconButton(
+              tooltip: '检测 PPT 二维码',
+              onPressed: () =>
+                  guarded(context, () => app.qr.detect(force: true)),
+              icon: const Icon(Icons.qr_code_scanner_outlined, size: 18),
+            ),
+          IconButton(
+            tooltip: Theme.of(context).brightness == Brightness.dark
+                ? '切换亮色'
+                : '切换暗色',
+            onPressed: () => guarded(
+              context,
+              () => app.setAppearance(
+                app.appearance.copyWith(
+                  mode: Theme.of(context).brightness == Brightness.dark
+                      ? ThemeMode.light
+                      : ThemeMode.dark,
+                ),
+              ),
+            ),
+            icon: Icon(
+              Theme.of(context).brightness == Brightness.dark
+                  ? Icons.light_mode_outlined
+                  : Icons.dark_mode_outlined,
+              size: 18,
+            ),
+          ),
+          TextButton.icon(
+            onPressed: app.busy || app.restoringSession || !app.ready
+                ? null
+                : () => app.refresh(),
+            icon: const Icon(Icons.sync, size: 17),
+            label: Text(
+              app.busy ? '同步中' : '同步课程',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+          if (app.connected)
+            PopupMenuButton<String>(
+              tooltip: '账号',
+              onSelected: (_) => guarded(context, app.logout),
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'logout', child: Text('退出登录')),
+              ],
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 12,
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.person_outline, size: 17),
+                    const SizedBox(width: 6),
+                    Text(
+                      app.username.isEmpty ? '已登录' : app.username,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    const Icon(Icons.expand_more, size: 15),
+                  ],
+                ),
+              ),
+            )
+          else
+            TextButton.icon(
+              onPressed: app.restoringSession || !app.ready
+                  ? null
+                  : () {
+                      app.leaveDemo();
+                      showLogin(context, app);
+                    },
+              icon: const Icon(Icons.person_outline, size: 17),
+              label: const Text('连接账号', style: TextStyle(fontSize: 12)),
+            ),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 38,
+            child: IconButton(
+              tooltip: '最小化',
+              onPressed: () => guarded(context, windowManager.minimize),
+              icon: const Icon(Icons.remove, size: 17),
+            ),
+          ),
+          SizedBox(
+            width: 38,
+            child: IconButton(
+              tooltip: '最大化 / 还原',
+              onPressed: () => guarded(context, _maximize),
+              icon: const Icon(Icons.crop_square, size: 15),
+            ),
+          ),
+          SizedBox(
+            width: 40,
+            child: IconButton(
+              tooltip: '关闭',
+              hoverColor: p.errorColor.withValues(alpha: .15),
+              onPressed: () => guarded(context, windowManager.close),
+              icon: const Icon(Icons.close, size: 18),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PageHost extends StatelessWidget {
+  final AppController app;
+  const _PageHost({required this.app});
+  @override
+  Widget build(BuildContext context) {
+    void open(course) => showCourse(context, app, course);
+    return RetainedPageView(
+      index: app.page,
+      pageCount: AppShell.names.length,
+      pageBuilder: (_, index) => switch (index) {
+        0 => CalendarPage(app: app, onOpen: open),
+        1 => WorkspacePage(app: app, onOpen: open),
+        2 => LibraryPage(app: app, onOpen: open),
+        3 => JobsPage(app: app),
+        _ => SettingsPage(app: app),
+      },
+    );
+  }
+}
+
+class _StatusBar extends StatelessWidget {
+  final AppController app;
+  const _StatusBar({required this.app});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final connection = app.demo
+        ? '演示模式'
+        : app.restoringSession
+        ? '正在连接…'
+        : app.connected
+        ? '已登录'
+        : '未登录';
+    final network = app.settings.external ? '外网代理' : '校园网 / VPN';
+    final courses = app.page == 0 ? app.filteredCourses : null;
+    final pending = courses?.where((c) => c.start == null).length ?? 0;
+    return Container(
+      key: const ValueKey('app-status-bar'),
+      height: 30,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: BoxDecoration(
+        color: p.panel,
+        border: Border(
+          top: BorderSide(color: p.lineColor.withValues(alpha: .5)),
+        ),
+      ),
+      child: DefaultTextStyle(
+        style: Theme.of(
+          context,
+        ).textTheme.bodySmall!.copyWith(color: p.mutedText, fontSize: 11),
+        child: Row(
+          children: [
+            Tooltip(
+              message: '$connection · $network',
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.circle,
+                    size: 6,
+                    color: app.connected ? p.successColor : p.mutedText,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(connection),
+                  const SizedBox(width: 10),
+                  Text(network),
+                ],
+              ),
+            ),
+            const SizedBox(width: 24),
+            Expanded(
+              child: Tooltip(
+                message: app.message,
+                child: Text(
+                  app.message.isEmpty ? '课程缓存可离线查看' : app.message,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+            if (courses != null) ...[
+              const SizedBox(width: 16),
+              for (final status in [
+                ('进行中', p.successColor),
+                ('未开始', p.accent),
+                ('已结束', p.mutedText),
+              ]) ...[
+                Icon(Icons.circle, color: status.$2, size: 6),
+                const SizedBox(width: 5),
+                Text(status.$1),
+                const SizedBox(width: 16),
+              ],
+              Text('${courses.length} 条记录'),
+              if (pending > 0) Text(' · $pending 条时间待确认'),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }

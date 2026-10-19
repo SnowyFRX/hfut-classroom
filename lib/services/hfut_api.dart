@@ -12,7 +12,12 @@ import '../models/settings.dart';
 class ApiException implements Exception {
   final String message;
   final bool needsLogin;
-  const ApiException(this.message, {this.needsLogin = false});
+  final bool needsCaptcha;
+  const ApiException(
+    this.message, {
+    this.needsLogin = false,
+    this.needsCaptcha = false,
+  });
   @override
   String toString() => message;
 }
@@ -170,6 +175,60 @@ class HfutApi {
     return Uint8List.fromList(List<int>.from(response.data));
   }
 
+  /// Contains authentication material: persist only in the OS credential vault.
+  Future<Map<String, dynamic>> exportLoginChallenge() async {
+    final challenge = _challenge;
+    if (challenge == null) throw const ApiException('请先获取登录验证码。');
+    return {
+      'createdAt': DateTime.now().toIso8601String(),
+      'loginUri': loginUri.toString(),
+      'hidden': challenge.hidden,
+      'needsCaptcha': challenge.needsCaptcha,
+      'needsSms': challenge.needsSms,
+      'cookies': [
+        for (final uri in {
+          loginUri,
+          _live,
+          Uri.parse(settings.effectiveService),
+        })
+          {
+            'uri': uri.toString(),
+            'values': (await cookies.loadForRequest(
+              uri,
+            )).map((c) => c.toString()).toList(),
+          },
+      ],
+    };
+  }
+
+  Future<void> importLoginChallenge(Map<String, dynamic> value) async {
+    final created = DateTime.tryParse('${value['createdAt']}');
+    if (created == null ||
+        DateTime.now().difference(created).inMinutes >= 5 ||
+        value['loginUri'] != loginUri.toString()) {
+      throw const ApiException('登录挑战已过期或服务地址已更改，请重新获取验证码。');
+    }
+    await cookies.deleteAll();
+    final allowed = {
+      loginUri.toString(),
+      _live.toString(),
+      settings.effectiveService,
+    };
+    for (final entry in jsonList(value['cookies'])) {
+      if (!allowed.contains(entry['uri'])) continue;
+      await cookies.saveFromResponse(Uri.parse('${entry['uri']}'), [
+        for (final cookie in (entry['values'] as List? ?? []))
+          Cookie.fromSetCookieValue('$cookie'),
+      ]);
+    }
+    _challenge = LoginChallenge(
+      jsonMap(value['hidden']).map((k, v) => MapEntry(k, '$v')),
+      value['needsCaptcha'] == true,
+      value['needsSms'] == true,
+      null,
+    );
+  }
+
   static String encryptPassword(String password, String salt) {
     final key = aes.Key.fromUtf8(salt);
     return aes.Encrypter(
@@ -211,7 +270,14 @@ class HfutApi {
     );
     final policy = _decode(precheck.data);
     if (number(policy['code']) != 1) {
-      throw ApiException('${policy['msg'] ?? '认证失败，请检查账号、密码和验证码。'}');
+      final message = '${policy['msg'] ?? '认证失败，请检查账号、密码和验证码。'}';
+      throw ApiException(
+        message,
+        needsCaptcha: RegExp(
+          r'验证码|驗證碼|cap(?:t)?cha',
+          caseSensitive: false,
+        ).hasMatch(message),
+      );
     }
     final info = jsonMap(policy['data']);
     if ([
@@ -251,6 +317,12 @@ class HfutApi {
           .join('；');
       throw ApiException(
         errors.isEmpty ? 'CAS 未返回直播 Token，请刷新验证码后重试。' : errors,
+        needsCaptcha:
+            errors.isNotEmpty &&
+            RegExp(
+              r'验证码|驗證碼|cap(?:t)?cha',
+              caseSensitive: false,
+            ).hasMatch(errors),
       );
     }
     await loginWithToken(token);
@@ -283,6 +355,10 @@ class HfutApi {
   Future<void> restoreToken(String token) async {
     _token = token;
     try {
+      await cookies.saveFromResponse(_live, [
+        Cookie('Token', _token)..path = '/',
+        Cookie('JSESSIONID', _token)..path = '/',
+      ]);
       user = await _post('/api/login/info', {});
     } catch (_) {
       _token = '';
@@ -300,7 +376,11 @@ class HfutApi {
   String get sessionToken => _token;
   Map<String, String> mediaHeaders(String url) {
     final target = Uri.tryParse(url);
-    if (target?.host != _live.host || target?.port != _live.port) return {};
+    if (target?.scheme != _live.scheme ||
+        target?.host != _live.host ||
+        target?.port != _live.port) {
+      return {};
+    }
     return {
       'Token': _token,
       'Cookie': 'Token=$_token; JSESSIONID=$_token',

@@ -5,6 +5,19 @@ import 'package:hfut_live/models/settings.dart';
 import 'package:hfut_live/services/hfut_api.dart';
 
 void main() {
+  test(
+    'live policies retain renderer refresh frames and bound sparse stream probing',
+    () {
+      for (final strategy in LivePlaybackStrategy.values) {
+        final options = strategy.nativeOptions('rtmp://localhost/live/ppt');
+        expect(options['demuxer-seekable-cache'], 'yes');
+        expect(options['demuxer-max-back-bytes'], '4MiB');
+        expect(options['demuxer-lavf-analyzeduration'], '1');
+        expect(options['demuxer-lavf-o'], contains('fpsprobesize=0'));
+        expect(options['vd-lavc-threads'], '0');
+      }
+    },
+  );
   const hls = 'http://172.31.241.177:81/live/a.m3u8?sig=a%2Fb';
   const rtmp = 'rtmp://172.31.241.177/live/a';
   test(

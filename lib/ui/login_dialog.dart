@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import '../app_controller.dart';
 import 'common.dart';
@@ -24,7 +25,8 @@ class _LoginDialogState extends State<LoginDialog> {
   final token = TextEditingController();
   bool loading = true;
   bool sending = false;
-  bool remember = false;
+  bool remember = true;
+  bool showPassword = false;
   String error = '';
   Uint8List? image;
   @override
@@ -38,9 +40,18 @@ class _LoginDialogState extends State<LoginDialog> {
     final saved = await widget.app.storage.secret('password');
     if (mounted) {
       password.text = saved;
-      remember = saved.isNotEmpty;
+      remember = widget.app.automaticLogin;
     }
-    await _prepare();
+    if (widget.app.challenge != null) {
+      if (mounted) {
+        setState(() {
+          image = widget.app.challenge?.image;
+          loading = false;
+        });
+      }
+    } else {
+      await _prepare();
+    }
   }
 
   Future<void> _prepare() async {
@@ -77,6 +88,12 @@ class _LoginDialogState extends State<LoginDialog> {
   }
 
   Future<void> _login({bool usingToken = false}) async {
+    if ((!usingToken &&
+            (account.text.trim().isEmpty || password.text.isEmpty)) ||
+        (usingToken && token.text.trim().isEmpty)) {
+      setState(() => error = usingToken ? '请先填写 Token。' : '请填写学号和密码。');
+      return;
+    }
     setState(() {
       sending = true;
       error = '';
@@ -90,6 +107,7 @@ class _LoginDialogState extends State<LoginDialog> {
           password.text,
           captcha.text.trim(),
           remember,
+          automaticLogin: remember,
         );
       }
       if (mounted) Navigator.pop(context);
@@ -119,7 +137,7 @@ class _LoginDialogState extends State<LoginDialog> {
     child: SizedBox(
       width: 460,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(28),
+        padding: EdgeInsets.all(28),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -127,15 +145,18 @@ class _LoginDialogState extends State<LoginDialog> {
             Row(
               children: [
                 Container(
-                  padding: const EdgeInsets.all(10),
+                  padding: EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: accent.withValues(alpha: .12),
+                    color: context.palette.accent.withValues(alpha: .12),
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: const Icon(Icons.school_outlined, color: accent),
+                  child: Icon(
+                    Icons.school_outlined,
+                    color: context.palette.accent,
+                  ),
                 ),
-                const SizedBox(width: 12),
-                const Expanded(
+                SizedBox(width: 12),
+                Expanded(
                   child: Text(
                     '连接学校账号',
                     style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600),
@@ -143,57 +164,77 @@ class _LoginDialogState extends State<LoginDialog> {
                 ),
                 IconButton(
                   onPressed: sending ? null : () => Navigator.pop(context),
-                  icon: const Icon(Icons.close),
+                  icon: Icon(Icons.close),
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            const Text(
+            SizedBox(height: 12),
+            Text(
               '使用统一身份认证，课程和课堂会话将在本机建立。',
-              style: TextStyle(color: mutedText, fontSize: 12, height: 1.6),
+              style: TextStyle(
+                color: context.palette.mutedText,
+                fontSize: 12,
+                height: 1.6,
+              ),
             ),
-            const SizedBox(height: 24),
+            SizedBox(height: 24),
             TextField(
               controller: account,
+              textInputAction: TextInputAction.next,
+              autofillHints: [AutofillHints.username],
               enabled: !sending,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: '学号',
                 prefixIcon: Icon(Icons.person_outline),
               ),
             ),
-            const SizedBox(height: 14),
+            SizedBox(height: 14),
             TextField(
               controller: password,
-              obscureText: true,
+              obscureText: !showPassword,
+              autofillHints: [AutofillHints.password],
               enabled: !sending,
               onSubmitted: (_) {
                 if (!loading && !sending) _login();
               },
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: '信息门户密码',
                 prefixIcon: Icon(Icons.lock_outline),
+                suffixIcon: IconButton(
+                  tooltip: showPassword ? '隐藏密码' : '显示密码',
+                  onPressed: () => setState(() => showPassword = !showPassword),
+                  icon: Icon(
+                    showPassword
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    size: 18,
+                  ),
+                ),
               ),
             ),
             if (loading)
-              const Padding(
+              Padding(
                 padding: EdgeInsets.only(top: 18),
                 child: LinearProgressIndicator(),
               )
             else if (image != null) ...[
-              const SizedBox(height: 14),
+              SizedBox(height: 14),
               Row(
                 children: [
                   Expanded(
                     child: TextField(
                       controller: captcha,
+                      onSubmitted: (_) {
+                        if (!sending) _login();
+                      },
                       enabled: !sending,
-                      decoration: const InputDecoration(
-                        labelText: '图片验证码',
+                      decoration: InputDecoration(
+                        labelText: '图片验证码（可留空尝试）',
                         isDense: true,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  SizedBox(width: 12),
                   Tooltip(
                     message: '点击刷新验证码',
                     child: InkWell(
@@ -221,7 +262,10 @@ class _LoginDialogState extends State<LoginDialog> {
               contentPadding: EdgeInsets.zero,
               dense: true,
               controlAffinity: ListTileControlAffinity.leading,
-              title: const Text('加密记住密码', style: TextStyle(fontSize: 12)),
+              title: Text(
+                '自动登录（加密保存密码，启动时自动连接）',
+                style: TextStyle(fontSize: 12),
+              ),
               value: remember,
               onChanged: sending
                   ? null
@@ -229,23 +273,23 @@ class _LoginDialogState extends State<LoginDialog> {
             ),
             if (error.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 10),
+                padding: EdgeInsets.symmetric(vertical: 10),
                 child: SelectableText(
                   error,
-                  style: const TextStyle(
-                    color: Color(0xffffa3a3),
+                  style: TextStyle(
+                    color: context.palette.errorColor,
                     fontSize: 12,
                     height: 1.5,
                   ),
                 ),
               ),
-            const SizedBox(height: 10),
+            SizedBox(height: 10),
             SizedBox(
               width: double.infinity,
               child: FilledButton(
                 onPressed: sending || loading ? null : _login,
                 child: Padding(
-                  padding: const EdgeInsets.all(12),
+                  padding: EdgeInsets.all(12),
                   child: Text(
                     sending
                         ? widget.app.message.isEmpty
@@ -256,44 +300,49 @@ class _LoginDialogState extends State<LoginDialog> {
                 ),
               ),
             ),
-            const SizedBox(height: 8),
+            SizedBox(height: 8),
             Row(
               children: [
-                TextButton(
-                  onPressed: sending
-                      ? null
-                      : () => guarded(context, () async {
-                          final imported = await widget.app.legacyCredentials();
-                          if (mounted) {
-                            account.text = imported.$1;
-                            password.text = imported.$2;
-                          }
-                        }),
-                  child: const Text('导入原版账号', style: TextStyle(fontSize: 12)),
-                ),
-                const Spacer(),
+                if (Platform.isWindows)
+                  TextButton(
+                    onPressed: sending
+                        ? null
+                        : () => guarded(context, () async {
+                            final imported = await widget.app
+                                .legacyCredentials();
+                            if (mounted) {
+                              account.text = imported.$1;
+                              password.text = imported.$2;
+                            }
+                          }),
+                    child: Text('导入原版账号', style: TextStyle(fontSize: 12)),
+                  ),
+                Spacer(),
                 TextButton(
                   onPressed: loading || sending ? null : _prepare,
-                  child: const Text('刷新认证页', style: TextStyle(fontSize: 12)),
+                  child: Text('刷新认证页', style: TextStyle(fontSize: 12)),
                 ),
               ],
             ),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
-              title: const Text(
+              title: Text(
                 '已有直播 Token／特殊认证',
-                style: TextStyle(color: mutedText, fontSize: 12),
+                style: TextStyle(
+                  color: context.palette.mutedText,
+                  fontSize: 12,
+                ),
               ),
               children: [
                 TextField(
                   controller: token,
                   obscureText: true,
-                  decoration: const InputDecoration(labelText: '直播系统 Token'),
+                  decoration: InputDecoration(labelText: '直播系统 Token'),
                 ),
-                const SizedBox(height: 10),
+                SizedBox(height: 10),
                 OutlinedButton(
                   onPressed: sending ? null : () => _login(usingToken: true),
-                  child: const Text('使用 Token 登录'),
+                  child: Text('使用 Token 登录'),
                 ),
               ],
             ),

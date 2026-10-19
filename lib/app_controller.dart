@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'models/course.dart';
+import 'models/appearance.dart';
 import 'models/academic_course.dart';
 import 'models/settings.dart';
 import 'models/live_playback.dart';
@@ -11,21 +12,33 @@ import 'services/job_queue.dart';
 import 'services/playback.dart';
 import 'services/qr_notifier.dart';
 import 'services/storage.dart';
+import 'services/course_visibility.dart';
 
 class AppController extends ChangeNotifier {
   final AppStorage storage;
   AppSettings settings;
+  final appearanceChanges = ValueNotifier<AppearanceSettings>(
+    const AppearanceSettings(),
+  );
+  AppearanceSettings get appearance => appearanceChanges.value;
+  set appearance(AppearanceSettings value) => appearanceChanges.value = value;
   final HfutApi api;
   late final PlaybackController playback;
   late final JobQueue jobs;
   late final QrNotifier qr;
+  late CourseVisibility courseVisibility;
+  bool showHiddenCourses = false;
   bool demo;
   List<Course> courses = [];
   List<AcademicCourse> catalog = [];
   bool connected = false;
   bool busy = false;
   bool ready = false;
+  bool restoringSession = false;
+  bool automaticLogin = true;
   bool _closed = false;
+  Future<void>? _shutdown;
+  Future<void>? _restoring;
   int _generation = 0;
   String username = '';
   String message = '';
@@ -34,6 +47,8 @@ class AppController extends ChangeNotifier {
   DateTime calendarDate = DateTime.now();
   String query = '';
   String subject = '';
+  String libraryQuery = '';
+  String librarySubject = '';
   String organization = '';
   int? status;
   LoginChallenge? challenge;
@@ -47,19 +62,39 @@ class AppController extends ChangeNotifier {
       liveTransport: settings.liveTransport,
     );
     jobs = JobQueue(storage, this.api, settings);
+    courseVisibility = CourseVisibility(storage, demo: demo);
     qr = QrNotifier(storage, playback, settings, (text) {
       message = text;
       _notify();
     });
-    playback.addListener(_notify);
-    jobs.addListener(_notify);
+    playback.addListener(_onPlaybackChanged);
+    jobs.addListener(_onJobsChanged);
   }
+  void _onPlaybackChanged() {
+    if (page == 1) _notify();
+  }
+
+  void _onJobsChanged() {
+    if (page == 3 ||
+        (jobs.persistenceError.isNotEmpty && jobs.persistenceError != error)) {
+      _notify();
+    }
+  }
+
   void _notify() {
-    if (!_closed) notifyListeners();
+    if (!_closed) {
+      if (jobs.persistenceError.isNotEmpty) error = jobs.persistenceError;
+      notifyListeners();
+    }
   }
 
   Future<void> initialize() async {
+    appearance = AppearanceSettings.fromJson(
+      await storage.readJson('appearance.json'),
+    );
+    await courseVisibility.load();
     await jobs.load();
+    if (_closed) return;
     if (demo) {
       courses = demoCourses();
       ready = true;
@@ -68,32 +103,156 @@ class AppController extends ChangeNotifier {
       return;
     }
     username = await storage.secret('username');
+    automaticLogin = await storage.secret('auto_login') != 'disabled';
     final cache = await storage.readJson('courses.json');
     courses = jsonList(cache).map(Course.fromJson).toList();
     catalog = jsonList(
       await storage.readJson('catalog.json'),
     ).map(AcademicCourse.new).toList();
-    final token = await storage.secret('session_token');
-    if (token.isNotEmpty) {
-      try {
-        await api.restoreToken(token);
-        connected = true;
-        await refresh();
-      } catch (_) {
-        await storage.setSecret('session_token', '');
-        message = '已加载课程缓存，请登录后刷新。';
-      }
-    }
+    if (_closed) return;
     ready = true;
     qr.restart();
     _notify();
+    await restoreSession();
+    if (connected && !_closed) await refresh();
   }
 
-  List<Course> get filteredCourses => courses
+  Future<void> restoreSession() {
+    final pending = _restoring;
+    if (pending != null) return pending;
+    final operation = _restoreSession();
+    _restoring = operation;
+    return operation.whenComplete(() {
+      if (identical(_restoring, operation)) _restoring = null;
+    });
+  }
+
+  Future<void> _restoreSession() async {
+    if (_closed || demo || connected) return;
+    final generation = _generation;
+    restoringSession = true;
+    message = '正在恢复登录';
+    _notify();
+    try {
+      automaticLogin = await storage.secret('auto_login') != 'disabled';
+      if (!automaticLogin) {
+        message = '已退出登录，请连接账号。';
+        return;
+      }
+      final token = await storage.secret('session_token');
+      if (_closed || generation != _generation) return;
+      if (token.isNotEmpty) {
+        try {
+          await api.restoreToken(token);
+          if (_closed || generation != _generation) return;
+          connected = true;
+          message = '已自动恢复登录';
+          return;
+        } on ApiException catch (e) {
+          if (!e.needsLogin) rethrow;
+          // Some sessions need the business login endpoint to renew cookies/token.
+          try {
+            await api.loginWithToken(token);
+            if (_closed || generation != _generation) return;
+            await storage.setSecret('session_token', api.sessionToken);
+            connected = true;
+            message = '已自动续接登录';
+            return;
+          } on ApiException catch (renewal) {
+            if (!renewal.needsLogin) rethrow;
+            if (_closed || generation != _generation) return;
+            await storage.setSecret('session_token', '');
+          }
+        }
+      }
+      username = await storage.secret('username');
+      final password = await storage.secret('password');
+      if (_closed || generation != _generation) return;
+      if (username.isEmpty || password.isEmpty) {
+        message = token.isEmpty ? '登录后同步课程；有效会话会在下次启动自动恢复。' : '登录已过期，请重新连接账号。';
+        return;
+      }
+      final next = await api.prepareLogin();
+      if (_closed || generation != _generation) return;
+      challenge = next;
+      if (next.needsSms) {
+        message = '学校要求短信认证，请连接账号完成认证。';
+        return;
+      }
+      try {
+        await api.login(username, password);
+      } on ApiException catch (e) {
+        if (_closed || generation != _generation) return;
+        if (e.needsCaptcha) {
+          message = '服务器要求填写验证码，请连接账号补填，账号密码已保留。';
+        } else {
+          message = '自动登录未完成，请连接账号重试。';
+          error = e.message;
+        }
+        return;
+      }
+      if (_closed || generation != _generation) return;
+      await storage.setSecret('session_token', api.sessionToken);
+      connected = true;
+      challenge = null;
+      message = '已使用保存的账号自动登录';
+    } catch (e) {
+      if (_closed || generation != _generation) return;
+      // A campus/VPN outage must never delete an otherwise valid credential.
+      error = '$e';
+      message = '暂时无法恢复登录，已保留会话和课程；网络恢复后点击刷新重试。';
+    } finally {
+      restoringSession = false;
+      _notify();
+    }
+  }
+
+  List<Course> get visibleCourses => courses
+      .where((c) => showHiddenCourses || !courseVisibility.isHidden(c))
+      .toList();
+  int get hiddenCourseCount => courses.where(courseVisibility.isHidden).length;
+
+  void setShowHiddenCourses(bool value) {
+    showHiddenCourses = value;
+    _visibilityChanged();
+  }
+
+  void _visibilityChanged() {
+    if (subject.isNotEmpty && !subjects.contains(subject)) subject = '';
+    if (librarySubject.isNotEmpty && !subjects.contains(librarySubject)) {
+      librarySubject = '';
+    }
+    if (organization.isNotEmpty && !organizations.contains(organization)) {
+      organization = '';
+    }
+    _notify();
+  }
+
+  Future<void> hideCourse(Course course, {bool singleLesson = false}) async {
+    await courseVisibility.hide(course, singleLesson: singleLesson);
+    _visibilityChanged();
+  }
+
+  Future<void> restoreCourse(Course course) async {
+    await courseVisibility.restoreCourse(course);
+    _visibilityChanged();
+  }
+
+  Future<void> restoreHiddenRule(String id) async {
+    await courseVisibility.restoreRule(id);
+    _visibilityChanged();
+  }
+
+  Future<void> restoreAllCourses() async {
+    await courseVisibility.restoreAll();
+    _visibilityChanged();
+  }
+
+  List<Course> get filteredCourses => visibleCourses
       .where(
         (c) =>
             (query.isEmpty ||
-                '${c.name} ${c.classroom} ${c.organization}'
+                '${c.name} ${c.teacher} ${c.classroom} ${c.organization}'
                     .toLowerCase()
                     .contains(query.toLowerCase())) &&
             (subject.isEmpty || c.subject == subject) &&
@@ -102,9 +261,9 @@ class AppController extends ChangeNotifier {
       )
       .toList();
   List<String> get subjects =>
-      courses.map((c) => c.subject).toSet().toList()..sort();
+      visibleCourses.map((c) => c.subject).toSet().toList()..sort();
   List<String> get organizations =>
-      courses
+      visibleCourses
           .map((c) => c.organization)
           .where((s) => s.isNotEmpty)
           .toSet()
@@ -115,14 +274,63 @@ class AppController extends ChangeNotifier {
     _notify();
   }
 
+  // Dragging a slider updates the actual scene without writing a file per frame.
+  void previewAppearance(AppearanceSettings value) {
+    appearance = value;
+  }
+
+  Future<void> setAppearance(AppearanceSettings value) async {
+    final previous = appearance;
+    appearance = value;
+    _notify();
+    try {
+      await storage.writeJson('appearance.json', value.toJson());
+    } catch (_) {
+      if (identical(appearance, value)) {
+        appearance = previous;
+        _notify();
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> setAutomaticLogin(bool value) async {
+    await storage.setSecret('auto_login', value ? 'enabled' : 'disabled');
+    automaticLogin = value;
+    _notify();
+  }
+
+  void filterLibrary({String? query, String? subject}) {
+    if (query != null) libraryQuery = query;
+    if (subject != null) librarySubject = subject;
+    _notify();
+  }
+
+  void clearFilters() {
+    query = '';
+    subject = '';
+    organization = '';
+    status = null;
+    _notify();
+  }
+
+  void dismissError() {
+    error = '';
+    _notify();
+  }
+
   void leaveDemo() {
     if (!demo) return;
     demo = false;
+    courseVisibility = CourseVisibility(storage);
+    showHiddenCourses = false;
     courses = [];
     catalog = [];
     subject = '';
     organization = '';
     query = '';
+    libraryQuery = '';
+    librarySubject = '';
     status = null;
     message = '请连接学校账号';
     _notify();
@@ -149,6 +357,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> prepareLogin() async {
     if (demo) return;
+    await courseVisibility.load();
     challenge = await api.prepareLogin();
     connected = false;
     _notify();
@@ -158,8 +367,9 @@ class AppController extends ChangeNotifier {
     String account,
     String password,
     String captcha,
-    bool remember,
-  ) async {
+    bool remember, {
+    bool automaticLogin = true,
+  }) async {
     if (busy) return;
     busy = true;
     error = '';
@@ -180,6 +390,7 @@ class AppController extends ChangeNotifier {
       await storage.setSecret('username', account);
       await storage.setSecret('password', remember ? password : '');
       await storage.setSecret('session_token', api.sessionToken);
+      await setAutomaticLogin(automaticLogin);
       courses = [];
       _details.clear();
       message = '登录成功';
@@ -197,18 +408,23 @@ class AppController extends ChangeNotifier {
     await api.loginWithToken(token);
     connected = true;
     await storage.setSecret('session_token', api.sessionToken);
+    await setAutomaticLogin(true);
     await refresh();
     _notify();
   }
 
   Future<void> refresh() async {
+    if (_closed) return;
+    await courseVisibility.load();
     if (demo) {
       courses = demoCourses();
       message = '演示课程已刷新';
       _notify();
       return;
     }
-    if (!connected || busy) return;
+    if (busy) return;
+    if (!connected) await restoreSession();
+    if (!connected || _closed) return;
     final generation = _generation;
     busy = true;
     error = '';
@@ -245,6 +461,9 @@ class AppController extends ChangeNotifier {
       if (generation != _generation) return;
       courses = mergeCourseRecords(data, recordings);
       if (subject.isNotEmpty && !subjects.contains(subject)) subject = '';
+      if (librarySubject.isNotEmpty && !subjects.contains(librarySubject)) {
+        librarySubject = '';
+      }
       _details.clear();
       await storage.writeJson(
         'courses.json',
@@ -296,8 +515,8 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> play(Course course, List<MediaSource> sources) async {
-    await playback.play(course, sources);
     navigate(1);
+    await playback.play(course, sources);
   }
 
   Future<void> saveSettings(
@@ -341,6 +560,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> logout() async {
     _generation++;
+    await setAutomaticLogin(false);
     await playback.clear();
     await api.logout();
     connected = false;
@@ -373,15 +593,21 @@ class AppController extends ChangeNotifier {
     return ('${value['username'] ?? ''}', '${value['password'] ?? ''}');
   }
 
-  Future<void> shutdown() async {
-    if (_closed) return;
+  Future<void> shutdown() => _shutdown ??= _stop();
+  @override
+  void dispose() {
+    appearanceChanges.dispose();
+    super.dispose();
+  }
+
+  Future<void> _stop() async {
     _closed = true;
+    _generation++;
     qr.close();
-    await jobs.shutdown();
-    await playback.shutdown();
+    playback.removeListener(_onPlaybackChanged);
+    jobs.removeListener(_onJobsChanged);
     api.close();
-    playback.removeListener(_notify);
-    jobs.removeListener(_notify);
+    await Future.wait([jobs.shutdown(), playback.shutdown()]);
   }
 
   static List<Course> demoCourses() {

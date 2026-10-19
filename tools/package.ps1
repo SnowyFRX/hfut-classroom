@@ -1,13 +1,19 @@
 param(
     [string]$ReleaseDirectory = '',
     [string]$OutputDirectory = '',
-    [string]$Name = 'HFUTClassroom-1.0.0-Windows-x64',
+    [string]$Name = '',
     [ValidateSet('zip', '7z', 'both')][string]$Format = '7z',
     [string]$MediaToolsDirectory = '',
+    [string]$CliExecutable = '',
     [string]$CrtDirectory = 'C:\BuildTools\VC\Redist\MSVC\14.44.35112\x64\Microsoft.VC143.CRT'
 )
 $ErrorActionPreference = 'Stop'
 $projectDirectory = Split-Path -Parent $PSScriptRoot
+if (-not $Name) {
+    $versionLine = Get-Content -LiteralPath (Join-Path $projectDirectory 'pubspec.yaml') | Where-Object { $_ -match '^version:\s*(\S+)' } | Select-Object -First 1
+    if (-not $versionLine -or $versionLine -notmatch '^version:\s*([^+\s]+)') { throw '无法读取应用版本。' }
+    $Name = "HFUTClassroom-$($Matches[1])-Windows-x64"
+}
 if ($Name -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]+$') { throw '包名只能包含字母、数字、点、下划线和连字符。' }
 if (-not $ReleaseDirectory) {
     $candidates = @(
@@ -45,6 +51,16 @@ if ((Test-Path -LiteralPath $packageDirectory) -or
 }
 New-Item -ItemType Directory -Path $packageDirectory | Out-Null
 Get-ChildItem -LiteralPath $ReleaseDirectory | Where-Object Name -NE 'tools' | Copy-Item -Destination $packageDirectory -Recurse
+if (-not $CliExecutable) {
+    $cliPointer = Join-Path $projectDirectory 'build\latest-cli.txt'
+    if (Test-Path -LiteralPath $cliPointer) { $CliExecutable = Join-Path (Get-Content -LiteralPath $cliPointer -Raw).Trim() 'hfut_cli.exe' }
+}
+if ($CliExecutable) {
+    Copy-Item -LiteralPath $CliExecutable -Destination (Join-Path $packageDirectory 'hfut_cli.exe')
+    Copy-Item -LiteralPath (Join-Path $projectDirectory 'skills') -Destination $packageDirectory -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $projectDirectory 'docs\CLI.md') -Destination $packageDirectory
+    '@echo off', '"%~dp0hfut_cli.exe" %*' | Set-Content -LiteralPath (Join-Path $packageDirectory 'hfut.cmd') -Encoding ASCII
+}
 $toolsDestination = Join-Path $packageDirectory 'tools'
 New-Item -ItemType Directory -Path $toolsDestination | Out-Null
 Copy-Item -LiteralPath (Join-Path $ReleaseDirectory 'tools\cloudflared.exe') -Destination $toolsDestination
@@ -67,7 +83,7 @@ FFmpeg and FFprobe 8.1.1 (compact shared build), LAME 3.100:
   LGPL license texts, source links, configuration and build script in licenses/.
   https://ffmpeg.org/releases/ffmpeg-8.1.1.tar.xz
   https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz
-  Native demuxers/decoders retained; only the libmp3lame encoder and required audio filters enabled.
+  Native demuxers/decoders retained; MP3, PNG/JPEG encoding and required audio/frame filters enabled.
 
 '@
     Set-Content -LiteralPath $creditsPath -Value $credits -Encoding UTF8
@@ -90,6 +106,7 @@ $buildInfo = [ordered]@{
     version = (Get-Item -LiteralPath (Join-Path $ReleaseDirectory 'hfut_live.exe')).VersionInfo.ProductVersion
     architecture = 'windows-x64'
     sourceCommit = (git -C $projectDirectory rev-parse HEAD).Trim()
+    hasWorkingTreeChanges = [bool](git -C $projectDirectory status --porcelain)
     files = @(Get-ChildItem -LiteralPath $packageDirectory -Recurse -File | Sort-Object FullName | ForEach-Object {
         [ordered]@{
             path = $_.FullName.Substring($packageDirectory.Length + 1).Replace('\', '/')

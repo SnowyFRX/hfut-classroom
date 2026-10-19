@@ -6,6 +6,41 @@ import 'package:hfut_live/services/hfut_api.dart';
 
 void main() {
   test(
+    'restoring business session restores required cookies as well as token',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final origin = 'http://127.0.0.1:${server.port}';
+      server.listen((request) async {
+        expect(request.uri.path, '/api/login/info');
+        expect(request.headers.value('Token'), 'saved-token');
+        expect(
+          request.cookies.where((c) => c.name == 'JSESSIONID').single.value,
+          'saved-token',
+        );
+        expect(
+          request.cookies.where((c) => c.name == 'Token').single.value,
+          'saved-token',
+        );
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode({
+            'success': true,
+            'data': {'name': 'Fixture'},
+          }),
+        );
+        await request.response.close();
+      });
+      final api = HfutApi(AppSettings(liveBase: origin));
+      try {
+        await api.restoreToken('saved-token');
+        expect(api.authenticated, isTrue);
+      } finally {
+        api.close();
+        await server.close(force: true);
+      }
+    },
+  );
+  test(
     'normal CAS flow encrypts password, exchanges business token and fetches every page',
     () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -27,6 +62,7 @@ void main() {
                 await utf8.decoder.bind(request).join(),
               );
               receivedPassword = form['password'] ?? '';
+              expect(form.containsKey('capcha'), isFalse);
               response.statusCode = 302;
               response.headers.set(
                 'location',
@@ -38,8 +74,15 @@ void main() {
               'set-cookie',
               'LOGIN_FLAVORING=0123456789abcdef; Path=/cas',
             );
-            result = {'vercode': false, 'dynamicVercode': false};
+            result = {'vercode': true, 'dynamicVercode': false};
+          case '/cas/vercode':
+            response.add(
+              base64Decode(
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jYxkAAAAASUVORK5CYII=',
+              ),
+            );
           case '/cas/policy/checkUserIdenty':
+            expect(request.uri.queryParameters.containsKey('capcha'), isFalse);
             result = {
               'code': 1,
               'data': {'username': 'test-user'},
@@ -98,6 +141,25 @@ void main() {
         await server.close(force: true);
       });
       await api.prepareLogin();
+      // CLI commands run in separate processes: preserve hidden fields and CAS
+      // salt/cookies in an encrypted snapshot, then restore into a fresh client.
+      final snapshot = await api.exportLoginChallenge();
+      final restored = HfutApi(
+        AppSettings(
+          casBase: origin,
+          liveBase: origin,
+          ssoService: '$origin/sso',
+        ),
+      );
+      await restored.importLoginChallenge(snapshot);
+      await restored.login('test-user', 'test-password');
+      expect(restored.authenticated, isTrue);
+      expect(restored.mediaHeaders(origin)['Token'], 'business-token');
+      expect(
+        restored.mediaHeaders(origin.replaceFirst('http:', 'https:')),
+        isEmpty,
+      );
+      restored.close();
       await api.login('test-user', 'test123');
       expect(receivedPassword, 'wimqsozORw4JqtZqxZ+NkQ==');
       expect(api.authenticated, isTrue);

@@ -81,6 +81,31 @@ class AsrAdapter implements HttpClientAdapter {
 
 void main() {
   test(
+    'ASR records submission before polling and resumes without a second submission',
+    () async {
+      final adapter = AsrAdapter('success');
+      final client = Dio()..httpClientAdapter = adapter;
+      final asr = CloudAsr(AppSettings(), client: client);
+      final events = <String>[];
+      await asr.recognizeUrl(
+        'https://audio.test/lesson.mp3',
+        'test-key',
+        Cancellation(),
+        onSubmitting: () async {
+          events.add('submitting');
+        },
+        onSubmitted: (id) async {
+          events.add(id);
+        },
+      );
+      expect(events, ['submitting', 'test-task']);
+      final resumed = await asr.resume('test-task', 'test-key', Cancellation());
+      expect(resumed.text, '这是测试课堂。');
+      expect(adapter.submissions, 1);
+      client.close();
+    },
+  );
+  test(
     'ASR async workflow downloads text without forwarding the credential to storage',
     () async {
       final adapter = AsrAdapter('success');

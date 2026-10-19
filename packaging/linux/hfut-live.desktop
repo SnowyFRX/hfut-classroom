@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=工大课堂直播姬
+Comment=合工大课程日历、直播与课堂回放
+Exec=/opt/hfut-classroom/hfut_live
+Icon=hfut-live
+Categories=Education;AudioVideo;
+Terminal=false
+StartupWMClass=com.hfut.live

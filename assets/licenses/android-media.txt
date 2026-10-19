@@ -1,0 +1,24 @@
+Android media processing
+
+FFmpegKit Full 2.2.3 / FFmpeg 8.1.2
+Artifact: com.antonkarpenko:ffmpeg-kit-full:2.2.3
+Publisher and corresponding source:
+https://github.com/sk3llo/ffmpeg_kit_flutter_android/tree/full
+https://repo.maven.apache.org/maven2/com/antonkarpenko/ffmpeg-kit-full/2.2.3/
+https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz
+
+This is the LGPL Full variant, without the optional GPL codecs. The JNI
+libraries are dynamically linked. The app invokes FFmpegKit through its public
+Java API and does not modify these libraries. You may replace or relink the
+libraries in an independently rebuilt Android package under their license terms.
+
+FFmpegKit and FFmpeg: GNU Lesser General Public License version 3.0.
+LAME, GnuTLS and other enabled third-party libraries retain their own licenses.
+Upstream build configuration, enabled-library list and source links:
+https://github.com/sk3llo/ffmpeg_kit_flutter
+https://www.gnu.org/licenses/lgpl-3.0.txt
+https://www.gnu.org/licenses/gpl-3.0.txt
+
+Video playback on Android and Linux is supplied by media_kit/libmpv. Its package
+notices are included in Flutter's license registry; additional libmpv and FFmpeg
+license texts and source notices are supplied with the desktop packages.

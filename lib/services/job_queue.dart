@@ -9,6 +9,7 @@ import 'asr.dart';
 import 'hfut_api.dart';
 import 'process_tools.dart';
 import 'storage.dart';
+import 'job_history.dart';
 
 class JobQueue extends ChangeNotifier {
   final AppStorage storage;
@@ -18,19 +19,30 @@ class JobQueue extends ChangeNotifier {
   final Map<String, Cancellation> _running = {};
   final Map<String, Future<void>> _workers = {};
   bool _closing = false;
+  late final JobHistory history = JobHistory(storage);
+  Future<void>? _loading;
+  Future<void>? _shutdown;
+  String persistenceError = '';
   Future<void> _saved = Future.value();
   JobQueue(this.storage, this.api, this.settings);
-  Future<void> load() async {
-    final data = await storage.readJson('jobs.json');
-    jobs.addAll(jsonList(data).map(MediaJob.fromJson));
-    notifyListeners();
+  Future<void> load() => _loading ??= _load();
+  Future<void> _load() async {
+    jobs.addAll(
+      await history.load(downloadDirectory: settings.downloadDirectory),
+    );
+    if (!_closing) notifyListeners();
   }
 
   Future<void> _persist() {
+    if (!history.loaded) return Future<void>.value();
     final snapshot = jobs.map((j) => j.toJson()).toList();
     _saved = _saved
         .catchError((_) {})
-        .then((_) => storage.writeJson('jobs.json', snapshot));
+        .then((_) => history.save(snapshot))
+        .catchError((Object error) {
+          persistenceError = '任务记录保存失败，请检查磁盘空间和目录权限。已有文件保留。';
+          if (!_closing) notifyListeners();
+        });
     return _saved;
   }
 
@@ -41,9 +53,10 @@ class JobQueue extends ChangeNotifier {
     required JobKind kind,
   }) {
     if (_closing) throw StateError('应用正在关闭');
+    if (!history.loaded) throw StateError('任务记录正在恢复，请稍后再试。');
     if (source.live) throw const ApiToolException('直播流不作为回放下载，请选择已发布的录像。');
     final job = MediaJob(
-      id: '${DateTime.now().microsecondsSinceEpoch}',
+      id: '${DateTime.now().microsecondsSinceEpoch}-$pid',
       title: title,
       course: course,
       source: source,
@@ -166,11 +179,13 @@ class JobQueue extends ChangeNotifier {
   Future<void> remove(MediaJob job) async {
     if (job.active) return;
     jobs.remove(job);
+    await history.remove(job.id);
     notifyListeners();
     await _persist();
   }
 
-  Future<void> shutdown() async {
+  Future<void> shutdown() => _shutdown ??= _stop();
+  Future<void> _stop() async {
     _closing = true;
     for (final cancel in _running.values.toList()) {
       cancel.cancel();
@@ -179,7 +194,11 @@ class JobQueue extends ChangeNotifier {
       job.status = JobStatus.cancelled;
       job.stage = '应用关闭，任务已取消';
     }
-    await Future.wait(_workers.values.toList());
+    // Persist cancellation before waiting for external processes to wind down.
+    await _persist();
+    await Future.wait(
+      _workers.values.toList(),
+    ).timeout(const Duration(seconds: 3), onTimeout: () => []);
     await _persist();
   }
 }

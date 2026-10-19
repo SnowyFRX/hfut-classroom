@@ -3,7 +3,10 @@ import 'package:intl/intl.dart';
 import '../app_controller.dart';
 import '../models/course.dart';
 import '../models/job.dart';
+import '../services/platform_support.dart';
 import 'common.dart';
+import 'course_visibility.dart';
+import 'phone_ui.dart';
 
 Future<void> startMediaJob(
   BuildContext context,
@@ -26,8 +29,8 @@ Future<void> startMediaJob(
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('生成课堂文字'),
-        content: const SizedBox(
+        title: Text('生成课堂文字'),
+        content: SizedBox(
           width: 400,
           child: Text(
             '将提取所选录像的音频，通过临时传输链接交给阿里云识别。完成后自动保存全文、时间戳和 SRT 字幕。识别服务按你的账号计费。',
@@ -37,11 +40,11 @@ Future<void> startMediaJob(
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
+            child: Text('取消'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('开始转写'),
+            child: Text('开始转写'),
           ),
         ],
       ),
@@ -89,6 +92,7 @@ class _CourseDialogState extends State<CourseDialog> {
   CourseDetail? detail;
   String error = '';
   bool loading = true;
+  bool starting = false;
   final Set<String> selected = {};
   final accessCode = TextEditingController();
   bool get replay => widget.course.status == 3;
@@ -97,6 +101,31 @@ class _CourseDialogState extends State<CourseDialog> {
       : replay
       ? detail!.recordings
       : detail!.streams;
+  Future<void> _play({bool detached = false}) async {
+    if (starting || selected.isEmpty) return;
+    final chosen = sources.where((s) => selected.contains(s.id)).toList();
+    setState(() => starting = true);
+    if (!detached) {
+      final app = widget.app;
+      final course = widget.course;
+      final feedback = Navigator.of(context).context;
+      Navigator.pop(context);
+      await guarded(feedback, () => app.play(course, chosen));
+      return;
+    }
+    await guarded(context, () async {
+      if (detached) {
+        for (final source in chosen) {
+          await widget.app.playback.openWindow(source);
+        }
+      } else {
+        await widget.app.play(widget.course, chosen);
+      }
+      if (mounted) Navigator.pop(context);
+    });
+    if (mounted) setState(() => starting = false);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -154,257 +183,255 @@ class _CourseDialogState extends State<CourseDialog> {
   @override
   Widget build(BuildContext context) {
     final course = widget.course;
-    return Dialog(
-      child: SizedBox(
-        width: 850,
-        height: 570,
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      course.subject,
-                      style: const TextStyle(
-                        fontSize: 25,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  StatusBadge(course),
-                  const SizedBox(width: 12),
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-              Text(
-                '${course.teacher} · ${course.classroom} · ${course.start == null ? '时间待确认' : DateFormat('yyyy/MM/dd').format(course.start!)}  ${timeLabel(course)}',
-                style: const TextStyle(color: mutedText),
-              ),
-              const SizedBox(height: 22),
-              Row(
-                children: [
-                  Text(
-                    replay ? '课堂录像' : '可用画面',
-                    style: const TextStyle(
-                      fontSize: 16,
+    final content = SizedBox(
+      width: 850,
+      height: 570,
+      child: Padding(
+        padding: EdgeInsets.all(
+          MediaQuery.sizeOf(context).width < 600 ? 14 : 24,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    course.subject,
+                    style: TextStyle(
+                      fontSize: MediaQuery.sizeOf(context).width < 600
+                          ? 18
+                          : 25,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                  const Spacer(),
-                  TextButton.icon(
-                    onPressed: loading ? null : _load,
-                    icon: const Icon(Icons.refresh, size: 16),
-                    label: const Text('刷新'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Expanded(
-                child: loading
-                    ? const Center(child: CircularProgressIndicator())
-                    : error.isNotEmpty
-                    ? EmptyState(
-                        icon: Icons.cloud_off,
-                        title: '暂时无法读取课堂',
-                        detail: error,
-                        action: SizedBox(
-                          width: 280,
+                ),
+                StatusBadge(course),
+                CourseVisibilityMenu(app: widget.app, course: course),
+                SizedBox(width: 12),
+                IconButton(
+                  onPressed: () => Navigator.pop(context),
+                  icon: Icon(Icons.close),
+                ),
+              ],
+            ),
+            Text(
+              '${course.teacher} · ${course.classroom} · ${course.start == null ? '时间待确认' : DateFormat('yyyy/MM/dd').format(course.start!)}  ${timeLabel(course)}',
+              style: TextStyle(color: context.palette.mutedText),
+            ),
+            SizedBox(height: 22),
+            Row(
+              children: [
+                Text(
+                  replay ? '课堂录像' : '可用画面',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                ),
+                Spacer(),
+                TextButton.icon(
+                  onPressed: loading ? null : _load,
+                  icon: Icon(Icons.refresh, size: 16),
+                  label: Text('刷新'),
+                ),
+              ],
+            ),
+            SizedBox(height: 8),
+            Expanded(
+              child: loading
+                  ? Center(child: CircularProgressIndicator())
+                  : error.isNotEmpty
+                  ? EmptyState(
+                      icon: Icons.cloud_off,
+                      title: '暂时无法读取课堂',
+                      detail: error,
+                      action: SizedBox(
+                        width: 280,
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: accessCode,
+                                decoration: InputDecoration(
+                                  labelText: '直播访问码（如有）',
+                                  isDense: true,
+                                ),
+                              ),
+                            ),
+                            SizedBox(width: 8),
+                            FilledButton(onPressed: _load, child: Text('重试')),
+                          ],
+                        ),
+                      ),
+                    )
+                  : sources.isEmpty
+                  ? EmptyState(
+                      icon: replay
+                          ? Icons.video_library_outlined
+                          : Icons.videocam_off_outlined,
+                      title: replay ? '尚未发布课堂录像' : '没有可用的直播通道',
+                      detail: replay
+                          ? '课程结束并不代表录像已生成。可以稍后刷新，或从下载与转写页导入本地文件。'
+                          : widget.app.demo
+                          ? '演示模式展示日历与界面；连接学校账号后读取实际画面。'
+                          : '设备可能尚未开启推流，稍后刷新再试。',
+                    )
+                  : ListView.separated(
+                      itemCount: sources.length,
+                      separatorBuilder: (_, _) => SizedBox(height: 10),
+                      itemBuilder: (context, i) {
+                        final source = sources[i];
+                        return Panel(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
                           child: Row(
                             children: [
+                              Checkbox(
+                                value: selected.contains(source.id),
+                                onChanged: (value) => setState(() {
+                                  value == true
+                                      ? selected.add(source.id)
+                                      : selected.remove(source.id);
+                                }),
+                              ),
+                              Icon(
+                                source.isPpt
+                                    ? Icons.slideshow_outlined
+                                    : source.audio
+                                    ? Icons.headphones
+                                    : Icons.videocam_outlined,
+                                color: context.palette.accent,
+                              ),
+                              SizedBox(width: 12),
                               Expanded(
-                                child: TextField(
-                                  controller: accessCode,
-                                  decoration: const InputDecoration(
-                                    labelText: '直播访问码（如有）',
-                                    isDense: true,
-                                  ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      source.name,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    SizedBox(height: 3),
+                                    Text(
+                                      source.live
+                                          ? '${source.quality == 'HD' ? '高清' : '标清'} · 内置播放器'
+                                          : '课堂回放 · 可播放和导出',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: context.palette.mutedText,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              const SizedBox(width: 8),
-                              FilledButton(
-                                onPressed: _load,
-                                child: const Text('重试'),
-                              ),
+                              if (!source.live) ...[
+                                IconButton(
+                                  tooltip: '下载视频',
+                                  onPressed: () => guarded(
+                                    context,
+                                    () => startMediaJob(
+                                      context,
+                                      widget.app,
+                                      course,
+                                      source,
+                                      JobKind.video,
+                                    ),
+                                  ),
+                                  icon: Icon(
+                                    Icons.file_download_outlined,
+                                    size: 20,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '下载音频',
+                                  onPressed: () => guarded(
+                                    context,
+                                    () => startMediaJob(
+                                      context,
+                                      widget.app,
+                                      course,
+                                      source,
+                                      JobKind.audio,
+                                    ),
+                                  ),
+                                  icon: Icon(
+                                    Icons.audio_file_outlined,
+                                    size: 20,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '生成文字和字幕',
+                                  onPressed: () => guarded(
+                                    context,
+                                    () => startMediaJob(
+                                      context,
+                                      widget.app,
+                                      course,
+                                      source,
+                                      JobKind.transcript,
+                                    ),
+                                  ),
+                                  icon: Icon(
+                                    Icons.subtitles_outlined,
+                                    size: 20,
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
-                        ),
-                      )
-                    : sources.isEmpty
-                    ? EmptyState(
-                        icon: replay
-                            ? Icons.video_library_outlined
-                            : Icons.videocam_off_outlined,
-                        title: replay ? '尚未发布课堂录像' : '没有可用的直播通道',
-                        detail: replay
-                            ? '课程结束并不代表录像已生成。可以稍后刷新，或从下载与转写页导入本地文件。'
-                            : widget.app.demo
-                            ? '演示模式展示日历与界面；连接学校账号后读取实际画面。'
-                            : '设备可能尚未开启推流，稍后刷新再试。',
-                      )
-                    : ListView.separated(
-                        itemCount: sources.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 10),
-                        itemBuilder: (context, i) {
-                          final source = sources[i];
-                          return Panel(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 10,
-                            ),
-                            child: Row(
-                              children: [
-                                Checkbox(
-                                  value: selected.contains(source.id),
-                                  onChanged: (value) => setState(() {
-                                    value == true
-                                        ? selected.add(source.id)
-                                        : selected.remove(source.id);
-                                  }),
-                                ),
-                                Icon(
-                                  source.isPpt
-                                      ? Icons.slideshow_outlined
-                                      : source.audio
-                                      ? Icons.headphones
-                                      : Icons.videocam_outlined,
-                                  color: accent,
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        source.name,
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 3),
-                                      Text(
-                                        source.live
-                                            ? '${source.quality == 'HD' ? '高清' : '标清'} · 内置播放器'
-                                            : '课堂回放 · 可播放和导出',
-                                        style: const TextStyle(
-                                          fontSize: 11,
-                                          color: mutedText,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                if (!source.live) ...[
-                                  IconButton(
-                                    tooltip: '下载视频',
-                                    onPressed: () => guarded(
-                                      context,
-                                      () => startMediaJob(
-                                        context,
-                                        widget.app,
-                                        course,
-                                        source,
-                                        JobKind.video,
-                                      ),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.file_download_outlined,
-                                      size: 20,
-                                    ),
-                                  ),
-                                  IconButton(
-                                    tooltip: '下载音频',
-                                    onPressed: () => guarded(
-                                      context,
-                                      () => startMediaJob(
-                                        context,
-                                        widget.app,
-                                        course,
-                                        source,
-                                        JobKind.audio,
-                                      ),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.audio_file_outlined,
-                                      size: 20,
-                                    ),
-                                  ),
-                                  IconButton(
-                                    tooltip: '生成文字和字幕',
-                                    onPressed: () => guarded(
-                                      context,
-                                      () => startMediaJob(
-                                        context,
-                                        widget.app,
-                                        course,
-                                        source,
-                                        JobKind.transcript,
-                                      ),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.subtitles_outlined,
-                                      size: 20,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-              ),
-              const Divider(height: 28, color: lineColor),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      replay
-                          ? '可同时播放多个录像通道，使用工作台同步定位。'
-                          : '默认只启用一路音频，避免多个画面产生回声。',
-                      style: const TextStyle(color: mutedText, fontSize: 11),
+                        );
+                      },
+                    ),
+            ),
+            Divider(height: 28, color: context.palette.lineColor),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.end,
+              children: [
+                SizedBox(
+                  width: MediaQuery.sizeOf(context).width < 600
+                      ? double.infinity
+                      : 310,
+                  child: Text(
+                    replay ? '可同时播放多个录像通道，使用工作台同步定位。' : '默认只启用一路音频，避免多个画面产生回声。',
+                    style: TextStyle(
+                      color: context.palette.mutedText,
+                      fontSize: 11,
                     ),
                   ),
+                ),
+                if (AppPlatform.desktop)
                   OutlinedButton.icon(
-                    onPressed: selected.isEmpty
+                    onPressed: selected.isEmpty || starting
                         ? null
-                        : () => guarded(context, () async {
-                            for (final source in sources.where(
-                              (s) => selected.contains(s.id),
-                            )) {
-                              await widget.app.playback.openWindow(source);
-                            }
-                          }),
-                    icon: const Icon(Icons.open_in_new, size: 17),
-                    label: const Text('独立窗口'),
+                        : () => _play(detached: true),
+                    icon: Icon(Icons.open_in_new, size: 17),
+                    label: Text('独立窗口'),
                   ),
-                  const SizedBox(width: 10),
-                  FilledButton.icon(
-                    onPressed: selected.isEmpty
-                        ? null
-                        : () => guarded(context, () async {
-                            await widget.app.play(
-                              course,
-                              sources
-                                  .where((s) => selected.contains(s.id))
-                                  .toList(),
-                            );
-                            if (context.mounted) Navigator.pop(context);
-                          }),
-                    icon: const Icon(Icons.play_arrow, size: 19),
-                    label: const Text('工作台播放'),
-                  ),
-                ],
-              ),
-            ],
-          ),
+                FilledButton.icon(
+                  onPressed: selected.isEmpty || starting
+                      ? null
+                      : () => _play(),
+                  icon: starting
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(strokeWidth: 1.5),
+                        )
+                      : const Icon(Icons.play_arrow, size: 19),
+                  label: Text(starting ? '正在打开…' : '播放所选画面'),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );
+    return phoneLayout(context)
+        ? Dialog.fullscreen(child: SafeArea(child: content))
+        : Dialog(child: content);
   }
 }

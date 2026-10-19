@@ -6,7 +6,10 @@ import 'package:path/path.dart' as p;
 import '../app_controller.dart';
 import '../models/settings.dart';
 import '../models/live_playback.dart';
+import '../services/platform_support.dart';
 import 'common.dart';
+import 'appearance_section.dart';
+import 'phone_ui.dart';
 
 class SettingsPage extends StatefulWidget {
   final AppController app;
@@ -17,16 +20,20 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   final fields = <String, TextEditingController>{};
+  final visibleSecrets = <String>{};
   bool external = false;
   bool qrAuto = false;
   bool saving = false;
   bool secretsReady = false;
+  bool policyEdited = false;
+  late AppSettings lastSettings;
   late LivePlaybackStrategy liveStrategy;
   late LiveTransport liveTransport;
   @override
   void initState() {
     super.initState();
     final s = widget.app.settings;
+    lastSettings = s;
     liveStrategy = s.liveStrategy;
     liveTransport = s.liveTransport;
     external = s.external;
@@ -57,6 +64,18 @@ class _SettingsPageState extends State<SettingsPage> {
     _loadSecrets();
   }
 
+  @override
+  void didUpdateWidget(SettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(lastSettings, widget.app.settings)) {
+      if (!policyEdited) {
+        liveStrategy = widget.app.settings.liveStrategy;
+        liveTransport = widget.app.settings.liveTransport;
+      }
+      lastSettings = widget.app.settings;
+    }
+  }
+
   Future<void> _loadSecrets() async {
     final key = await widget.app.storage.secret('dashscope_key');
     final secret = await widget.app.storage.secret('feishu_secret');
@@ -70,7 +89,8 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _importLegacy() async {
-    final home = Platform.environment['USERPROFILE'];
+    final home =
+        Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
     if (home == null) throw StateError('无法定位原版转写设置。');
     final file = File(p.join(home, '.video_transcriber', 'config.json'));
     if (!await file.exists()) throw StateError('未找到原版转写设置。');
@@ -100,51 +120,102 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget field(String key, String label, {bool secret = false, String? hint}) =>
       TextField(
         controller: fields[key],
-        obscureText: secret,
+        obscureText: secret && !visibleSecrets.contains(key),
         enabled: !saving,
         decoration: InputDecoration(
           labelText: label,
           hintText: hint,
           isDense: true,
+          suffixIcon: secret
+              ? IconButton(
+                  tooltip: visibleSecrets.contains(key) ? '隐藏内容' : '显示内容',
+                  onPressed: () => setState(() {
+                    if (!visibleSecrets.add(key)) visibleSecrets.remove(key);
+                  }),
+                  icon: Icon(
+                    visibleSecrets.contains(key)
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    size: 18,
+                  ),
+                )
+              : null,
         ),
       );
-  Widget row(List<Widget> children) => Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: children.indexed
-        .expand(
-          (e) => [
-            if (e.$1 > 0) const SizedBox(width: 14),
-            Expanded(child: e.$2),
-          ],
-        )
-        .toList(),
+  Widget row(List<Widget> children) => LayoutBuilder(
+    builder: (_, bounds) => bounds.maxWidth < 540
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: children.indexed
+                .expand((e) => [if (e.$1 > 0) const SizedBox(height: 14), e.$2])
+                .toList(),
+          )
+        : Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: children.indexed
+                .expand(
+                  (e) => [
+                    if (e.$1 > 0) SizedBox(width: 14),
+                    Expanded(child: e.$2),
+                  ],
+                )
+                .toList(),
+          ),
   );
   Widget section(String title, IconData icon, List<Widget> children) => Padding(
-    padding: const EdgeInsets.only(bottom: 16),
-    child: Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(icon, color: accent, size: 20),
-              const SizedBox(width: 10),
-              Text(
+    padding: EdgeInsets.only(bottom: 16),
+    child: phoneLayout(context)
+        ? Material(
+            color: context.palette.panel,
+            borderRadius: BorderRadius.circular(14),
+            clipBehavior: Clip.antiAlias,
+            child: ExpansionTile(
+              key: PageStorageKey('phone-settings-$title'),
+              initiallyExpanded: title == '外观',
+              maintainState: true,
+              shape: const Border(),
+              collapsedShape: const Border(),
+              leading: Icon(icon, size: 21),
+              title: Text(
                 title,
                 style: const TextStyle(
-                  fontSize: 17,
+                  fontSize: 16,
                   fontWeight: FontWeight.w600,
                 ),
               ),
-            ],
+              childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children.indexed
+                  .expand(
+                    (e) => [if (e.$1 > 0) const SizedBox(height: 16), e.$2],
+                  )
+                  .toList(),
+            ),
+          )
+        : Panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(icon, color: context.palette.accent, size: 20),
+                    SizedBox(width: 10),
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+                SizedBox(height: 20),
+                ...children.indexed.expand(
+                  (e) => [if (e.$1 > 0) SizedBox(height: 16), e.$2],
+                ),
+              ],
+            ),
           ),
-          const SizedBox(height: 20),
-          ...children.indexed.expand(
-            (e) => [if (e.$1 > 0) const SizedBox(height: 16), e.$2],
-          ),
-        ],
-      ),
-    ),
   );
   @override
   Widget build(BuildContext context) => Column(
@@ -152,11 +223,25 @@ class _SettingsPageState extends State<SettingsPage> {
       Expanded(
         child: ListView(
           children: [
+            section('外观', Icons.palette_outlined, [
+              AppearanceSection(app: widget.app),
+            ]),
+            section('登录', Icons.person_outline, [
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('启动时自动登录'),
+                subtitle: const Text('优先恢复会话；保存过密码时可自动重新登录。'),
+                value: widget.app.automaticLogin,
+                onChanged: (v) =>
+                    guarded(context, () => widget.app.setAutomaticLogin(v)),
+              ),
+            ]),
             section('直播播放策略', Icons.speed, [
               row([
                 DropdownButtonFormField<LivePlaybackStrategy>(
+                  key: ValueKey(liveStrategy),
                   initialValue: liveStrategy,
-                  decoration: const InputDecoration(labelText: '默认策略'),
+                  decoration: InputDecoration(labelText: '默认策略'),
                   items: LivePlaybackStrategy.values
                       .map(
                         (s) => DropdownMenuItem(value: s, child: Text(s.label)),
@@ -164,11 +249,15 @@ class _SettingsPageState extends State<SettingsPage> {
                       .toList(),
                   onChanged: saving
                       ? null
-                      : (s) => setState(() => liveStrategy = s!),
+                      : (s) => setState(() {
+                          liveStrategy = s!;
+                          policyEdited = true;
+                        }),
                 ),
                 DropdownButtonFormField<LiveTransport>(
+                  key: ValueKey(liveTransport),
                   initialValue: liveTransport,
-                  decoration: const InputDecoration(labelText: '直播协议'),
+                  decoration: InputDecoration(labelText: '直播协议'),
                   items: LiveTransport.values
                       .map(
                         (s) => DropdownMenuItem(value: s, child: Text(s.label)),
@@ -176,25 +265,39 @@ class _SettingsPageState extends State<SettingsPage> {
                       .toList(),
                   onChanged: saving
                       ? null
-                      : (s) => setState(() => liveTransport = s!),
+                      : (s) => setState(() {
+                          liveTransport = s!;
+                          policyEdited = true;
+                        }),
                 ),
               ]),
               Text(
                 liveStrategy.description,
-                style: const TextStyle(color: mutedText, fontSize: 12),
+                style: TextStyle(
+                  color: context.palette.mutedText,
+                  fontSize: 12,
+                ),
               ),
-              const Text(
-                '保存后会重新连接正在播放的内置直播。独立窗口可单独设置；回放不受影响。HLS 分片及服务器产生的延时无法仅靠客户端消除。',
-                style: TextStyle(color: mutedText, fontSize: 12),
+              Text(
+                AppPlatform.desktop
+                    ? '保存后会重新连接正在播放的内置直播。独立窗口可单独设置；回放不受影响。HLS 分片及服务器产生的延时无法仅靠客户端消除。'
+                    : '保存后会重新连接正在播放的直播；回放不受影响。HLS 分片及服务器产生的延时无法仅靠客户端消除。',
+                style: TextStyle(
+                  color: context.palette.mutedText,
+                  fontSize: 12,
+                ),
               ),
             ]),
             section('连接学校平台', Icons.lan_outlined, [
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('外网代理模式'),
-                subtitle: const Text(
+                title: Text('外网代理模式'),
+                subtitle: Text(
                   '校园网／VPN 使用直连；外网代理地址由你配置。',
-                  style: TextStyle(color: mutedText, fontSize: 12),
+                  style: TextStyle(
+                    color: context.palette.mutedText,
+                    fontSize: 12,
+                  ),
                 ),
                 value: external,
                 onChanged: (v) => setState(() => external = v),
@@ -204,56 +307,74 @@ class _SettingsPageState extends State<SettingsPage> {
               field('externalHost', '外网代理主机（不含协议和端口）'),
             ]),
             section('下载与媒体处理', Icons.download_outlined, [
-              Row(
-                children: [
-                  Expanded(child: field('downloadDirectory', '下载目录')),
-                  const SizedBox(width: 12),
-                  OutlinedButton.icon(
-                    onPressed: () => guarded(context, () async {
-                      final directory = await FilePicker.platform
-                          .getDirectoryPath();
-                      if (directory != null) {
-                        fields['downloadDirectory']!.text = directory;
-                      }
-                    }),
-                    icon: const Icon(Icons.folder_open, size: 18),
-                    label: const Text('选择'),
-                  ),
-                ],
-              ),
-              row([
-                field('ffmpegPath', 'FFmpeg 路径'),
-                field('ffprobePath', 'FFprobe 路径'),
-              ]),
+              if (AppPlatform.mobile)
+                const Text('文件先保存在应用内，完成后可从任务记录导出到手机文件夹。')
+              else ...[
+                Row(
+                  children: [
+                    Expanded(child: field('downloadDirectory', '下载目录')),
+                    SizedBox(width: 12),
+                    OutlinedButton.icon(
+                      onPressed: () => guarded(context, () async {
+                        final directory = await FilePicker.platform
+                            .getDirectoryPath();
+                        if (directory != null) {
+                          fields['downloadDirectory']!.text = directory;
+                        }
+                      }),
+                      icon: Icon(Icons.folder_open, size: 18),
+                      label: Text('选择'),
+                    ),
+                  ],
+                ),
+                row([
+                  field('ffmpegPath', 'FFmpeg 路径'),
+                  field('ffprobePath', 'FFprobe 路径'),
+                ]),
+              ],
               field('audioTargetMb', '音频目标大小（MB，1–2000）'),
             ]),
             section('课堂转写', Icons.subtitles_outlined, [
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  onPressed: () => guarded(context, _importLegacy),
-                  icon: const Icon(Icons.settings_backup_restore, size: 18),
-                  label: const Text('导入原版转写设置'),
+              if (!AppPlatform.mobile)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: () => guarded(context, _importLegacy),
+                    icon: Icon(Icons.settings_backup_restore, size: 18),
+                    label: Text('导入原版转写设置'),
+                  ),
                 ),
-              ),
               field('asrKey', 'DashScope API Key', secret: true, hint: 'sk-…'),
               row([field('asrBase', 'ASR API 根地址'), field('asrModel', '识别模型')]),
               row([
                 field('asrLanguage', '语言提示（zh / en；空白自动识别）'),
-                field('cloudflaredPath', 'cloudflared 路径（空白自动查找）'),
+                if (!AppPlatform.mobile)
+                  field(
+                    'cloudflaredPath',
+                    Platform.isLinux
+                        ? 'cloudflared 路径（空白使用临时上传）'
+                        : 'cloudflared 路径（空白自动查找）',
+                  ),
               ]),
-              const Text(
-                '转写采用原工具的云端流程；输出音频、全文、时间戳、SRT 和结构化 JSON。密钥由 Windows 加密保存。',
-                style: TextStyle(color: mutedText, fontSize: 12, height: 1.7),
+              Text(
+                '转写输出音频、全文、时间戳、SRT 和结构化 JSON。密钥由系统安全存储保存。',
+                style: TextStyle(
+                  color: context.palette.mutedText,
+                  fontSize: 12,
+                  height: 1.7,
+                ),
               ),
             ]),
             section('PPT 二维码与飞书', Icons.qr_code_scanner_outlined, [
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('自动检测正在播放的 PPT 画面'),
-                subtitle: const Text(
+                title: Text('自动检测正在播放的 PPT 画面'),
+                subtitle: Text(
                   '仅检查工作台内已打开的画面；配置飞书后会推送命中的截图与文字。',
-                  style: TextStyle(color: mutedText, fontSize: 12),
+                  style: TextStyle(
+                    color: context.palette.mutedText,
+                    fontSize: 12,
+                  ),
                 ),
                 value: qrAuto,
                 onChanged: (v) => setState(() => qrAuto = v),
@@ -268,16 +389,27 @@ class _SettingsPageState extends State<SettingsPage> {
               ]),
               field('feishuSecret', '飞书 App Secret', secret: true),
             ]),
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+              leading: const Icon(Icons.info_outline, size: 20),
+              title: const Text('开源许可'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => showLicensePage(
+                context: context,
+                applicationName: '工大课堂直播姬',
+                applicationVersion: '1.0.1',
+              ),
+            ),
           ],
         ),
       ),
-      const SizedBox(height: 12),
+      SizedBox(height: 12),
       Row(
         children: [
-          const Expanded(
+          Expanded(
             child: Text(
               '修改平台地址或网络模式后，需要重新登录。',
-              style: TextStyle(color: mutedText, fontSize: 12),
+              style: TextStyle(color: context.palette.mutedText, fontSize: 12),
             ),
           ),
           FilledButton.icon(
@@ -285,13 +417,13 @@ class _SettingsPageState extends State<SettingsPage> {
                 ? null
                 : () => guarded(context, _save),
             icon: saving
-                ? const SizedBox(
+                ? SizedBox(
                     width: 16,
                     height: 16,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Icon(Icons.check, size: 18),
-            label: const Text('保存设置'),
+                : Icon(Icons.check, size: 18),
+            label: Text('保存设置'),
           ),
         ],
       ),
@@ -359,6 +491,8 @@ class _SettingsPageState extends State<SettingsPage> {
         asrKey: value('asrKey'),
         feishuSecret: value('feishuSecret'),
       );
+      policyEdited = false;
+      lastSettings = widget.app.settings;
       if (mounted) toast(context, '设置已保存');
     } finally {
       if (mounted) setState(() => saving = false);

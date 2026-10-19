@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui' as ui;
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
@@ -13,12 +14,22 @@ import 'package:hfut_live/models/live_playback.dart';
 import 'package:hfut_live/services/process_tools.dart';
 import 'package:hfut_live/services/credential_vault.dart';
 
-void main() {
+Future<void> main([List<String> args = const []]) async {
+  if (args.isNotEmpty && args.first == 'multi_window') {
+    await application.main(args);
+    return;
+  }
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testWidgets(
     'Windows calendar, embedded decoding, multi-window and FFmpeg export',
     (tester) async {
-      await application.main(['--demo']);
+      final profile = await Directory.systemTemp.createTemp(
+        'hfut-desktop-test-',
+      );
+      await File('${profile.path}/settings.json').writeAsString(
+        '{"downloadDirectory":${jsonEncode('${profile.path}/downloads')}}',
+      );
+      await application.main(['--demo', '--data-dir', profile.path]);
       await tester.pumpAndSettle();
       final app = tester
           .widget<application.ClassroomApp>(

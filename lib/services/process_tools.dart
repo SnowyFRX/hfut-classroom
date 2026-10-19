@@ -5,6 +5,8 @@ import 'dart:math';
 import 'package:path/path.dart' as p;
 import '../models/course.dart';
 import '../models/settings.dart';
+import 'platform_support.dart';
+import 'tool_process.dart';
 
 class TaskCancelled implements Exception {
   @override
@@ -77,6 +79,7 @@ String safeFilename(String value) {
 }
 
 class ProcessTools {
+  static Future<ToolProcess> Function(String, List<String>)? nativeStart;
   AppSettings settings;
   ProcessTools(this.settings);
   static Future<String> executable(String configured, String fallback) async {
@@ -84,9 +87,28 @@ class ProcessTools {
       return configured;
     }
     final bundled = File(
-      p.join(p.dirname(Platform.resolvedExecutable), 'tools', '$fallback.exe'),
+      p.join(
+        p.dirname(Platform.resolvedExecutable),
+        'tools',
+        AppPlatform.toolName(fallback),
+      ),
     );
-    return await bundled.exists() ? bundled.path : configured;
+    return await bundled.exists() ? bundled.path : fallback;
+  }
+
+  Future<ToolProcess> _start(
+    String configured,
+    String name,
+    List<String> args,
+  ) async {
+    if (Platform.isAndroid) {
+      final start = nativeStart;
+      if (start == null) throw const ApiToolException('手机媒体处理尚未初始化。');
+      return start(name, args);
+    }
+    return SystemToolProcess(
+      await Process.start(await executable(configured, name), args),
+    );
   }
 
   static int targetBitrate(double seconds, int targetMb) => seconds <= 0
@@ -110,24 +132,21 @@ class ProcessTools {
     Map<String, String> headers = const {},
   }) async {
     cancel.check();
-    Process process;
+    ToolProcess process;
     try {
-      process = await Process.start(
-        await executable(settings.ffprobePath, 'ffprobe'),
-        [
-          '-v',
-          'error',
-          ..._input(source, headers),
-          '-show_format',
-          '-show_streams',
-          '-of',
-          'json',
-        ],
-      );
+      process = await _start(settings.ffprobePath, 'ffprobe', [
+        '-v',
+        'error',
+        ..._input(source, headers),
+        '-show_format',
+        '-show_streams',
+        '-of',
+        'json',
+      ]);
     } on ProcessException {
       throw const ApiToolException('找不到 ffprobe，请在设置中指定路径。');
     }
-    cancel.attach(process);
+    cancel.onCancel(() => process.kill());
     final stdout = process.stdout.transform(utf8.decoder).join();
     final stderr = process.stderr
         .transform(const Utf8Decoder(allowMalformed: true))
@@ -144,13 +163,125 @@ class ProcessTools {
     cancel.check();
     if (code != 0) throw const ApiToolException('无法读取媒体，请检查文件或回放地址是否有效。');
     final data = jsonMap(jsonDecode(out));
+    final video = jsonList(
+      data['streams'],
+    ).where((s) => s['codec_type'] == 'video').firstOrNull;
     return {
       'duration':
           double.tryParse('${jsonMap(data['format'])['duration']}') ?? 0,
       'hasAudio': jsonList(
         data['streams'],
       ).any((s) => s['codec_type'] == 'audio'),
+      'hasVideo': video != null,
+      'width': number(video?['width']),
+      'height': number(video?['height']),
+      'startTime':
+          double.tryParse('${jsonMap(data['format'])['start_time']}') ?? 0.0,
     };
+  }
+
+  /// Accurate decoding after input seeking; a requested time selects the first
+  /// decoded frame at or after it, rather than exporting a nearby keyframe.
+  Future<Map<String, dynamic>> frame({
+    required String source,
+    required String destination,
+    required double seconds,
+    required Cancellation cancel,
+    int maxWidth = 1600,
+    Map<String, String> headers = const {},
+    Map<String, dynamic>? mediaInfo,
+  }) async {
+    if (!seconds.isFinite || seconds < 0 || maxWidth < 64 || maxWidth > 7680) {
+      throw const ApiToolException('截图时间必须非负，最大宽度必须在 64–7680 之间。');
+    }
+    final info = mediaInfo ?? await probe(source, cancel, headers: headers);
+    final duration = (info['duration'] as num).toDouble();
+    if (info['hasVideo'] != true) throw const ApiToolException('媒体没有视频画面。');
+    if (duration > 0 && seconds >= duration) {
+      throw const ApiToolException('截图时间超出了视频时长。');
+    }
+    final extension = p.extension(destination).toLowerCase();
+    if (!['.png', '.jpg', '.jpeg'].contains(extension)) {
+      throw const ApiToolException('截图格式必须为 png 或 jpg。');
+    }
+    await Directory(p.dirname(destination)).create(recursive: true);
+    final partial = '${p.withoutExtension(destination)}.part$extension';
+    ToolProcess? process;
+    double? actual;
+    try {
+      cancel.check();
+      try {
+        process = await _start(settings.ffmpegPath, 'ffmpeg', [
+          '-hide_banner',
+          '-nostdin',
+          '-y',
+          '-copyts',
+          '-ss',
+          seconds.toStringAsFixed(6),
+          ..._input(source, headers),
+          '-map',
+          '0:v:0',
+          '-frames:v',
+          '1',
+          '-an',
+          '-vf',
+          "scale=w='min($maxWidth,iw)':h=-2,format=${extension == '.png' ? 'rgb24' : 'yuvj420p'},showinfo",
+          '-fps_mode',
+          'vfr',
+          '-threads',
+          '1',
+          '-update',
+          '1',
+          if (extension != '.png') ...['-q:v', '2'],
+          partial,
+        ]);
+      } on ProcessException {
+        throw const ApiToolException('找不到 ffmpeg，请在设置中指定路径。');
+      }
+      cancel.onCancel(() => process?.kill());
+      final output = process.stdout.drain<void>();
+      final errorOutput = process.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter())
+          .listen((line) {
+            final pts = RegExp(
+              r'\bn:\s*0\s+pts:.*?pts_time:([\d.eE+\-]+)',
+            ).firstMatch(line);
+            if (pts != null) actual = double.tryParse(pts[1]!);
+          });
+      final errorsDone = errorOutput.asFuture<void>();
+      final code = await process.exitCode.timeout(
+        const Duration(minutes: 3),
+        onTimeout: () {
+          process?.kill();
+          throw const ApiToolException('截图超时，请先下载录播后重试。');
+        },
+      );
+      await output;
+      await errorsDone;
+      cancel.check();
+      final file = File(partial);
+      if (code != 0 || !await file.exists() || await file.length() == 0) {
+        throw const ApiToolException(
+          '无法截取画面，请确认时间点有效且 ffmpeg 支持 PNG/JPEG 编码和 scale/showinfo 滤镜。',
+        );
+      }
+      await file.rename(destination);
+      final startTime = (info['startTime'] as num? ?? 0).toDouble();
+      return {
+        'path': p.absolute(destination),
+        'requestedMs': (seconds * 1000).round(),
+        'actualMs': actual == null
+            ? null
+            : ((actual! - startTime) * 1000).round(),
+        'timestampBasis': actual == null ? 'requested' : 'decoded_frame_pts',
+        'format': extension == '.png' ? 'png' : 'jpg',
+        'maxWidth': maxWidth,
+      };
+    } finally {
+      process?.kill();
+      if (await File(partial).exists()) await File(partial).delete();
+    }
   }
 
   Future<String> convert({
@@ -203,18 +334,15 @@ class ProcessTools {
       '-nostats',
       partial,
     ];
-    Process? process;
+    ToolProcess? process;
     final errors = <String>[];
     try {
       try {
-        process = await Process.start(
-          await executable(settings.ffmpegPath, 'ffmpeg'),
-          args,
-        );
+        process = await _start(settings.ffmpegPath, 'ffmpeg', args);
       } on ProcessException {
         throw const ApiToolException('找不到 ffmpeg，请在设置中指定路径。');
       }
-      cancel.attach(process);
+      cancel.onCancel(() => process?.kill());
       final output = process.stdout
           .transform(const Utf8Decoder(allowMalformed: true))
           .transform(const LineSplitter())

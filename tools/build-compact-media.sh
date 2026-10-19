@@ -30,9 +30,9 @@ export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig:/usr/x86_64-w64-mingw32/lib/pkgc
   --cross-prefix=x86_64-w64-mingw32- --pkg-config=pkg-config \
   --enable-shared --disable-static --enable-small --disable-debug --disable-doc \
   --disable-autodetect --disable-ffplay --disable-avdevice --disable-devices \
-  --disable-swscale --disable-hwaccels --disable-pthreads --enable-w32threads \
-  --disable-encoders --enable-encoder=libmp3lame --enable-libmp3lame \
-  --disable-filters --enable-filter=aresample,aformat,anull \
+  --enable-swscale --disable-hwaccels --disable-pthreads --enable-w32threads \
+  --disable-encoders --enable-encoder=libmp3lame,png,mjpeg --enable-libmp3lame \
+  --disable-filters --enable-filter=aresample,aformat,anull,scale,format,showinfo \
   --enable-schannel --enable-zlib \
   --extra-cflags="-I$prefix/include -Os -ffunction-sections -fdata-sections" \
   --extra-ldflags="-L$prefix/lib -static-libgcc -Wl,--gc-sections" \

@@ -7,6 +7,7 @@
 // LICENSE file.
 #include "media_kit_video_plugin.h"
 #include "utils.h"
+#include "video_output_lifecycle.h"
 
 #include <Windows.h>
 #include <unordered_map>
@@ -18,6 +19,7 @@ MediaKitVideoPlugin* MediaKitVideoPlugin::instance_ = nullptr;
 // A single process-wide instance routes main-window tasks to the last child.
 namespace {
 std::unordered_map<HWND, MediaKitVideoPlugin*> window_instances;
+std::mutex window_instances_mutex;
 }
 
 void MediaKitVideoPlugin::RegisterWithRegistrar(
@@ -32,7 +34,10 @@ MediaKitVideoPlugin::MediaKitVideoPlugin(
       video_output_manager_(std::make_unique<VideoOutputManager>(registrar)) {
   flutter_window_ =
       ::GetAncestor(registrar->GetView()->GetNativeWindow(), GA_ROOT);
-  window_instances[flutter_window_] = this;
+  {
+    std::lock_guard<std::mutex> lock(window_instances_mutex);
+    window_instances[flutter_window_] = this;
+  }
   original_window_proc_ = reinterpret_cast<WNDPROC>(
       ::SetWindowLongPtr(flutter_window_, GWLP_WNDPROC,
                          reinterpret_cast<LONG_PTR>(WindowProcDelegate)));
@@ -50,6 +55,7 @@ MediaKitVideoPlugin::~MediaKitVideoPlugin() {
     ::SetWindowLongPtr(flutter_window_, GWLP_WNDPROC,
                        reinterpret_cast<LONG_PTR>(original_window_proc_));
   }
+  std::lock_guard<std::mutex> lock(window_instances_mutex);
   const auto entry = window_instances.find(flutter_window_);
   if (entry != window_instances.end() && entry->second == this) {
     window_instances.erase(entry);
@@ -73,8 +79,12 @@ LRESULT CALLBACK MediaKitVideoPlugin::WindowProcDelegate(HWND hwnd,
                                                          UINT message,
                                                          WPARAM wParam,
                                                          LPARAM lParam) {
-  const auto entry = window_instances.find(hwnd);
-  auto* instance = entry == window_instances.end() ? nullptr : entry->second;
+  MediaKitVideoPlugin* instance = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(window_instances_mutex);
+    const auto entry = window_instances.find(hwnd);
+    instance = entry == window_instances.end() ? nullptr : entry->second;
+  }
   if (message == kMainThreadTaskMessage && instance) {
     instance->ProcessMainThreadTasks();
     return 0;
@@ -184,8 +194,18 @@ void MediaKitVideoPlugin::HandleMethodCall(
     auto handle =
         std::get<std::string>(arguments[flutter::EncodableValue("handle")]);
     auto handle_value = static_cast<int64_t>(std::stoll(handle.c_str()));
+    auto pending = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(std::move(result));
+    auto window = flutter_window_;
+    RegisterVideoOutputDisposal(handle_value, [window, pending]() {
+      std::lock_guard<std::mutex> lock(window_instances_mutex);
+      auto entry = window_instances.find(window);
+      if (entry != window_instances.end()) {
+        entry->second->RunOnMainThread([pending]() {
+          pending->Success(flutter::EncodableValue(std::monostate{}));
+        });
+      }
+    });
     video_output_manager_->Dispose(handle_value);
-    result->Success(flutter::EncodableValue(std::monostate{}));
   } else if (method_call.method_name().compare("VideoOutputManager.SetSize") ==
              0) {
     auto arguments = std::get<flutter::EncodableMap>(*method_call.arguments());

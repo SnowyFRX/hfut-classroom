@@ -4,15 +4,17 @@ import 'dart:io';
 import 'package:ffi/ffi.dart';
 import 'package:win32/win32.dart';
 
-/// Windows Credential Manager encrypts secrets for the current Windows user.
-/// This uses the system API directly and needs no native ATL build dependency.
+/// Windows uses Credential Manager; Linux uses the desktop Secret Service.
+/// The Android host supplies a Keystore-backed subclass without a Flutter
+/// dependency here, so the desktop CLI remains a standalone Dart executable.
 class CredentialVault {
   final String namespace;
   const CredentialVault({this.namespace = 'HFUTClassroom'});
   Future<String?> read(String key) async {
+    if (Platform.isLinux) return _linux('lookup', key);
+    if (!Platform.isWindows) throw UnsupportedError('当前平台未配置安全凭据存储。');
     // Resolve the lazy kernel32 binding before a credential call can set last-error.
     GetLastError();
-    if (!Platform.isWindows) throw UnsupportedError('凭据存储目前支持 Windows。');
     return using((arena) {
       final target = '$namespace:$key'.toNativeUtf16(allocator: arena);
       final result = arena<Pointer<CREDENTIAL>>();
@@ -33,8 +35,12 @@ class CredentialVault {
   }
 
   Future<void> write(String key, String value) async {
+    if (Platform.isLinux) {
+      await _linux('store', key, value);
+      return;
+    }
+    if (!Platform.isWindows) throw UnsupportedError('当前平台未配置安全凭据存储。');
     GetLastError();
-    if (!Platform.isWindows) throw UnsupportedError('凭据存储目前支持 Windows。');
     final bytes = utf8.encode(value);
     if (bytes.length > 2560) throw StateError('凭据超过 Windows 存储长度限制。');
     using((arena) {
@@ -55,8 +61,12 @@ class CredentialVault {
   }
 
   Future<void> delete(String key) async {
+    if (Platform.isLinux) {
+      await _linux('clear', key);
+      return;
+    }
+    if (!Platform.isWindows) throw UnsupportedError('当前平台未配置安全凭据存储。');
     GetLastError();
-    if (!Platform.isWindows) throw UnsupportedError('凭据存储目前支持 Windows。');
     using((arena) {
       if (CredDelete(
                 '$namespace:$key'.toNativeUtf16(allocator: arena),
@@ -68,5 +78,45 @@ class CredentialVault {
         throw StateError('删除 Windows 凭据失败（${GetLastError()}）。');
       }
     });
+  }
+
+  Future<String?> _linux(String operation, String key, [String? value]) async {
+    Process process;
+    try {
+      process = await Process.start('secret-tool', [
+        operation,
+        if (operation == 'store') '--label=工大课堂直播姬',
+        'application',
+        'com.hfut.live',
+        'namespace',
+        namespace,
+        'key',
+        key,
+      ]);
+    } on ProcessException {
+      throw StateError('请安装 libsecret-tools，并启用桌面密钥环服务。');
+    }
+    final output = process.stdout.transform(utf8.decoder).join();
+    final errors = process.stderr.transform(utf8.decoder).join();
+    if (value != null) process.stdin.write(value);
+    await process.stdin.close();
+    final code = await process.exitCode.timeout(
+      const Duration(seconds: 30),
+      onTimeout: () {
+        process.kill();
+        throw StateError('密钥环未响应，请解锁桌面密钥环后重试。');
+      },
+    );
+    final text = await output;
+    final error = await errors;
+    if (code != 0) {
+      if (code == 1 && error.trim().isEmpty && operation != 'store') {
+        return null;
+      }
+      throw StateError('无法访问桌面密钥环，请确认 Secret Service 已运行且已解锁。');
+    }
+    return operation == 'lookup'
+        ? (text.endsWith('\n') ? text.substring(0, text.length - 1) : text)
+        : null;
   }
 }

@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import '../models/course.dart';
 import '../models/settings.dart';
 import 'process_tools.dart';
+import 'platform_support.dart';
 
 /// A single, unguessable path exposes exactly one file. Directory browsing is impossible.
 class AudioFileServer {
@@ -98,7 +99,7 @@ class CloudAsr {
       p.join(
         p.dirname(Platform.resolvedExecutable),
         'tools',
-        'cloudflared.exe',
+        AppPlatform.toolName('cloudflared'),
       ),
     );
     if (await bundled.exists()) return bundled.path;
@@ -116,9 +117,22 @@ class CloudAsr {
     String apiKey,
     Cancellation cancel, {
     void Function(String)? onStage,
+    Future<void> Function()? onSubmitting,
+    Future<void> Function(String)? onSubmitted,
   }) async {
     if (apiKey.trim().isEmpty) {
       throw const ApiToolException('请在设置中填写 DashScope API Key。');
+    }
+    if (Platform.isAndroid ||
+        (Platform.isLinux && settings.cloudflaredPath.isEmpty)) {
+      return transcribeUploaded(
+        audio,
+        apiKey,
+        cancel,
+        onStage: onStage,
+        onSubmitting: onSubmitting,
+        onSubmitted: onSubmitted,
+      );
     }
     final server = AudioFileServer(File(audio));
     Process? tunnel;
@@ -177,6 +191,8 @@ class CloudAsr {
         apiKey,
         cancel,
         onStage: onStage,
+        onSubmitting: onSubmitting,
+        onSubmitted: onSubmitted,
       );
     } on DioException catch (e) {
       cancel.check();
@@ -206,10 +222,14 @@ class CloudAsr {
     String apiKey,
     Cancellation cancel, {
     void Function(String)? onStage,
+    Future<void> Function()? onSubmitting,
+    Future<void> Function(String)? onSubmitted,
   }) async {
     final uri = Uri.tryParse(publicUrl);
-    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
-      throw const ApiToolException('音频传输地址必须使用 HTTPS。');
+    if (uri == null ||
+        !['https', 'oss'].contains(uri.scheme) ||
+        uri.host.isEmpty) {
+      throw const ApiToolException('音频传输地址必须使用 HTTPS 或临时 OSS 地址。');
     }
     final cancelToken = CancelToken();
     cancel.onCancel(() => cancelToken.cancel());
@@ -221,8 +241,10 @@ class CloudAsr {
         headers: {
           'Authorization': 'Bearer ${apiKey.trim()}',
           'X-DashScope-Async': 'enable',
+          if (uri.scheme == 'oss') 'X-DashScope-OssResourceResolve': 'enable',
         },
       );
+      await onSubmitting?.call();
       final submission = await client.post(
         '$base/services/audio/asr/transcription',
         cancelToken: cancelToken,
@@ -246,6 +268,116 @@ class CloudAsr {
           '转写提交失败：${response['message'] ?? response['code'] ?? '无任务 ID'}',
         );
       }
+      await onSubmitted?.call(taskId);
+      return await resume(taskId, apiKey, cancel, onStage: onStage);
+    } on DioException catch (e) {
+      cancel.check();
+      throw ApiToolException(
+        '云端识别请求失败${e.response != null ? '（HTTP ${e.response!.statusCode}）' : '，请检查网络'}。',
+      );
+    }
+  }
+
+  /// Official temporary upload flow; Android cannot run a cloudflared process.
+  /// https://help.aliyun.com/zh/model-studio/get-temporary-file-url
+  Future<Transcript> transcribeUploaded(
+    String audio,
+    String apiKey,
+    Cancellation cancel, {
+    void Function(String)? onStage,
+    Future<void> Function()? onSubmitting,
+    Future<void> Function(String)? onSubmitted,
+  }) async {
+    if (apiKey.trim().isEmpty) {
+      throw const ApiToolException('请先填写 DashScope API Key。');
+    }
+    final token = CancelToken();
+    cancel.onCancel(() => token.cancel());
+    cancel.check();
+    final file = File(audio);
+    final bytes = await file.length();
+    final base = settings.asrBase.replaceAll(RegExp(r'/$'), '');
+    try {
+      onStage?.call('获取临时上传凭证');
+      final response = await client.get(
+        '$base/uploads',
+        queryParameters: {'action': 'getPolicy', 'model': settings.asrModel},
+        options: Options(headers: {'Authorization': 'Bearer ${apiKey.trim()}'}),
+        cancelToken: token,
+      );
+      final policy = jsonMap(jsonMap(response.data)['data']);
+      final host = Uri.tryParse('${policy['upload_host'] ?? ''}');
+      final directory = '${policy['upload_dir'] ?? ''}';
+      if (host == null ||
+          host.scheme != 'https' ||
+          host.host.isEmpty ||
+          directory.isEmpty ||
+          policy['signature'] == null ||
+          policy['policy'] == null) {
+        throw const ApiToolException('未能获取有效的临时上传凭证。');
+      }
+      final maxMb = double.tryParse('${policy['max_file_size_mb']}') ?? 1024;
+      if (bytes > min(maxMb, 1024) * 1024 * 1024) {
+        throw const ApiToolException('音频超过上传限制，请在设置中降低音频目标大小。');
+      }
+      cancel.check();
+      final objectKey =
+          '$directory/${DateTime.now().microsecondsSinceEpoch}-${p.basename(audio)}';
+      final form = FormData.fromMap({
+        'OSSAccessKeyId': policy['oss_access_key_id'],
+        'Signature': policy['signature'],
+        'policy': policy['policy'],
+        'x-oss-object-acl': policy['x_oss_object_acl'] ?? 'private',
+        'x-oss-forbid-overwrite': policy['x_oss_forbid_overwrite'] ?? 'true',
+        'key': objectKey,
+        'success_action_status': '200',
+        'file': await MultipartFile.fromFile(audio),
+      });
+      onStage?.call('上传课堂音频');
+      // Only the signed upload form goes to OSS, never the ASR API key.
+      await client.postUri(
+        host,
+        data: form,
+        cancelToken: token,
+        options: Options(
+          responseType: ResponseType.plain,
+          sendTimeout: const Duration(minutes: 30),
+        ),
+        onSendProgress: (sent, total) {
+          if (total > 0) {
+            onStage?.call('上传课堂音频 ${(sent / total * 100).floor()}%');
+          }
+        },
+      );
+      cancel.check();
+      return await recognizeUrl(
+        'oss://$objectKey',
+        apiKey,
+        cancel,
+        onStage: onStage,
+        onSubmitting: onSubmitting,
+        onSubmitted: onSubmitted,
+      );
+    } on DioException {
+      cancel.check();
+      throw const ApiToolException('音频上传失败，请检查网络和识别模型的上传权限。');
+    }
+  }
+
+  /// Poll an already submitted task without creating a second billable request.
+  Future<Transcript> resume(
+    String taskId,
+    String apiKey,
+    Cancellation cancel, {
+    void Function(String)? onStage,
+  }) async {
+    if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(taskId)) {
+      throw const ApiToolException('无效云端任务 ID。');
+    }
+    final base = settings.asrBase.replaceAll(RegExp(r'/$'), '');
+    final cancelToken = CancelToken();
+    cancel.onCancel(() => cancelToken.cancel());
+    try {
       final deadline = DateTime.now().add(const Duration(hours: 3));
       while (DateTime.now().isBefore(deadline)) {
         cancel.check();

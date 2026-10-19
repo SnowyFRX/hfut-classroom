@@ -65,3 +65,16 @@ app.*.map.json
 *.mkv
 *.zip
 /artifacts/
+
+# Local certificates, credentials and generated release artifacts.
+/auto.crt
+/auto.key
+*.pem
+*.p12
+*.pfx
+*.keystore
+*.jks
+/release/
+/releases/
+# Independent local prototype; not part of the Flutter client.
+/yuketang_cli/
