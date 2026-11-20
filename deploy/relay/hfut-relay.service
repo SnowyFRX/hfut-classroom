@@ -1,0 +1,30 @@
+[Unit]
+Description=HFUT Classroom Relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=hfut-relay
+Group=hfut-relay
+StateDirectory=hfut-relay
+StateDirectoryMode=0700
+EnvironmentFile=/etc/hfut-relay/relay.env
+Environment=HOME=/var/lib/hfut-relay
+LoadCredentialEncrypted=school-session:/etc/hfut-relay/school-session.cred
+# 启用转写或答题时通过 drop-in 添加以下指令
+# LoadCredentialEncrypted=dashscope-key:/etc/hfut-relay/dashscope-key.cred
+WorkingDirectory=/var/lib/hfut-relay
+ExecStart=/opt/hfut-relay/hfut_relay --data-dir /var/lib/hfut-relay/profile --public-url ${HFUT_RELAY_PUBLIC_URL}
+Restart=on-failure
+RestartSec=4s
+UMask=0077
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

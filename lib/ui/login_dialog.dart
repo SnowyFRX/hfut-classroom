@@ -3,13 +3,16 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import '../app_controller.dart';
 import 'common.dart';
+import 'relay_dialogs.dart';
 
 Future<void> showLogin(BuildContext context, AppController app) =>
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => LoginDialog(app: app),
-    );
+    app.settings.usingRelay
+    ? showRelayPair(context, app)
+    : showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => LoginDialog(app: app),
+      );
 
 class LoginDialog extends StatefulWidget {
   final AppController app;

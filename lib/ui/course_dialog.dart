@@ -7,6 +7,7 @@ import '../services/platform_support.dart';
 import 'common.dart';
 import 'course_visibility.dart';
 import 'live_schedule_dialog.dart';
+import 'relay_dialogs.dart';
 import 'phone_ui.dart';
 
 Future<void> startMediaJob(
@@ -20,12 +21,14 @@ Future<void> startMediaJob(
     throw StateError('学校未开放这门课程的媒体下载。');
   }
   if (kind == JobKind.transcript) {
-    final key = await app.storage.secret('dashscope_key');
-    if (!context.mounted) return;
-    if (key.isEmpty) {
-      toast(context, '请先在设置中填写 DashScope API Key。');
-      app.navigate(4);
-      return;
+    if (!app.settings.usingRelay) {
+      final key = await app.storage.secret('dashscope_key');
+      if (!context.mounted) return;
+      if (key.isEmpty) {
+        toast(context, '请先在设置中填写 DashScope API Key。');
+        app.navigate(4);
+        return;
+      }
     }
     final confirmed = await showDialog<bool>(
       context: context,
@@ -51,6 +54,11 @@ Future<void> startMediaJob(
       ),
     );
     if (confirmed != true || !context.mounted) return;
+  }
+  if (app.settings.usingRelay && course != null) {
+    await submitRelayJob(app, course, source, kind.name);
+    if (context.mounted) toast(context, '任务已加入 Linux 中继队列');
+    return;
   }
   app.jobs.enqueue(
     title: course == null
@@ -184,6 +192,9 @@ class _CourseDialogState extends State<CourseDialog> {
   @override
   Widget build(BuildContext context) {
     final course = widget.course;
+    final relayPpt = !replay && widget.app.settings.usingRelay
+        ? sources.where((source) => source.isPpt).firstOrNull
+        : null;
     final content = SizedBox(
       width: 850,
       height: 570,
@@ -392,6 +403,13 @@ class _CourseDialogState extends State<CourseDialog> {
               runSpacing: 8,
               alignment: WrapAlignment.end,
               children: [
+                if (relayPpt != null)
+                  OutlinedButton.icon(
+                    onPressed: () =>
+                        showRelayPptJob(context, widget.app, course, relayPpt),
+                    icon: const Icon(Icons.dns_outlined, size: 17),
+                    label: const Text('中继 PPT 任务'),
+                  ),
                 SizedBox(
                   width: MediaQuery.sizeOf(context).width < 600
                       ? double.infinity

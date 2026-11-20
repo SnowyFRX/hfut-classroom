@@ -8,6 +8,10 @@ class AppSettings {
   String casBase;
   String ssoService;
   String externalHost;
+  String relayBase;
+  bool get usingRelay => relayBase.isNotEmpty;
+  LiveTransport get effectiveLiveTransport =>
+      usingRelay ? LiveTransport.hls : liveTransport;
   String downloadDirectory;
   String ffmpegPath;
   String ffprobePath;
@@ -29,6 +33,7 @@ class AppSettings {
     this.casBase = 'https://cas.hfut.edu.cn',
     this.ssoService = 'http://172.31.241.28:8080/somooc/api/hgd/sso/login',
     this.externalHost = 'livelocal.cxmlbt-tec.top',
+    this.relayBase = '',
     this.downloadDirectory = '',
     this.ffmpegPath = 'ffmpeg',
     this.ffprobePath = 'ffprobe',
@@ -43,15 +48,16 @@ class AppSettings {
     this.feishuAppId = '',
     this.feishuOpenId = '',
   });
-  String get effectiveLiveBase =>
-      external ? 'https://$externalHost:38443' : liveBase;
+  String get effectiveLiveBase => usingRelay
+      ? relayBase
+      : (external ? 'https://$externalHost:38443' : liveBase);
   String get effectiveCasBase =>
       external ? 'https://$externalHost:30443' : casBase;
   String get effectiveService => external
       ? 'https://$externalHost:38080/somooc/api/hgd/sso/login'
       : ssoService;
   String rewriteUrl(String input) {
-    if (!external) return input;
+    if (!external || usingRelay) return input;
     final uri = Uri.tryParse(input);
     if (uri == null) return input;
     if (!['172.31.241.177', '172.31.241.28'].contains(uri.host)) return input;
@@ -77,6 +83,7 @@ class AppSettings {
     'casBase': casBase,
     'ssoService': ssoService,
     'externalHost': externalHost,
+    'relayBase': relayBase,
     'downloadDirectory': downloadDirectory,
     'ffmpegPath': ffmpegPath,
     'ffprobePath': ffprobePath,
@@ -100,6 +107,7 @@ class AppSettings {
     ssoService:
         v['ssoService'] ?? 'http://172.31.241.28:8080/somooc/api/hgd/sso/login',
     externalHost: v['externalHost'] ?? 'livelocal.cxmlbt-tec.top',
+    relayBase: relayOrigin(v['relayBase'] as String? ?? '')?.origin ?? '',
     downloadDirectory: v['downloadDirectory'] ?? '',
     ffmpegPath: v['ffmpegPath'] ?? 'ffmpeg',
     ffprobePath: v['ffprobePath'] ?? 'ffprobe',
@@ -114,4 +122,18 @@ class AppSettings {
     feishuAppId: v['feishuAppId'] ?? '',
     feishuOpenId: v['feishuOpenId'] ?? '',
   );
+}
+
+Uri? relayOrigin(String value) {
+  final base = Uri.tryParse(value.trim());
+  if (base == null ||
+      base.scheme != 'https' ||
+      base.host.isEmpty ||
+      base.userInfo.isNotEmpty ||
+      base.hasQuery ||
+      base.hasFragment ||
+      (base.path.isNotEmpty && base.path != '/')) {
+    return null;
+  }
+  return base;
 }

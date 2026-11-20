@@ -1,71 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
-import 'package:image/image.dart' as image;
 import 'package:path/path.dart' as p;
-import 'package:zxing2/qrcode.dart';
 import '../models/settings.dart';
 import 'playback.dart';
 import 'storage.dart';
+import 'qr_decode.dart';
 
-Result? _readQr(image.Image frame) {
-  final pixels = Int32List(frame.width * frame.height);
-  var index = 0;
-  for (final pixel in frame) {
-    pixels[index++] =
-        (pixel.r.toInt() << 16) | (pixel.g.toInt() << 8) | pixel.b.toInt();
-  }
-  try {
-    return QRCodeReader().decode(
-      BinaryBitmap(
-        HybridBinarizer(RGBLuminanceSource(frame.width, frame.height, pixels)),
-      ),
-    );
-  } catch (_) {
-    return null;
-  }
-}
-
-String? decodeQr(Uint8List bytes) {
-  final frame = image.decodeImage(bytes);
-  return frame == null ? null : _readQr(frame)?.text;
-}
-
-class PptCode {
-  final String text;
-  final Uint8List preview;
-  const PptCode(this.text, this.preview);
-}
-
-PptCode? decodePptCode(Uint8List bytes) {
-  final frame = image.decodeImage(bytes);
-  if (frame == null) return null;
-  final result = _readQr(frame);
-  if (result == null || result.text.isEmpty) return null;
-  final points = result.resultPoints;
-  if (points.length < 3) return PptCode(result.text, bytes);
-  final xs = points.map((p) => p.x);
-  final ys = points.map((p) => p.y);
-  final minX = xs.reduce(math.min), maxX = xs.reduce(math.max);
-  final minY = ys.reduce(math.min), maxY = ys.reduce(math.max);
-  // Finder pattern centers are inset from the edge of the QR code.
-  final margin = math.max(maxX - minX, maxY - minY) * .4;
-  final x = (minX - margin).floor().clamp(0, frame.width - 1);
-  final y = (minY - margin).floor().clamp(0, frame.height - 1);
-  final right = (maxX + margin).ceil().clamp(x + 1, frame.width);
-  final bottom = (maxY + margin).ceil().clamp(y + 1, frame.height);
-  final crop = image.copyCrop(
-    frame,
-    x: x,
-    y: y,
-    width: right - x,
-    height: bottom - y,
-  );
-  return PptCode(result.text, image.encodePng(crop));
-}
+export 'qr_decode.dart';
 
 /// Read the decoded PPT frame from the current player, including RTMP, without
 /// opening a second network connection or saving a classroom frame to disk.

@@ -1,0 +1,216 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "工大课堂直播姬 · 校园网中继方案",
+    "quality_profile": "showcase",
+    "locale": "zh-CN",
+    "viewBox": [
+      1200,
+      480
+    ],
+    "views": [
+      {
+        "id": "stream",
+        "label": "外网看直播",
+        "focus": [
+          "client",
+          "edge",
+          "gateway",
+          "media",
+          "campus"
+        ]
+      },
+      {
+        "id": "jobs",
+        "label": "下载与识别",
+        "focus": [
+          "gateway",
+          "worker",
+          "store"
+        ]
+      },
+      {
+        "id": "auth",
+        "label": "扫码授权",
+        "focus": [
+          "client",
+          "edge",
+          "gateway",
+          "identity"
+        ]
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "client",
+      "type": "frontend",
+      "label": "现有 Flutter 客户端",
+      "sublabel": "Windows / Android / Linux",
+      "pos": [
+        30,
+        204
+      ],
+      "size": [
+        170,
+        70
+      ]
+    },
+    {
+      "id": "edge",
+      "type": "cloud",
+      "label": "公网 HTTPS 入口",
+      "sublabel": "反向代理 + frps",
+      "pos": [
+        284,
+        204
+      ],
+      "size": [
+        150,
+        70
+      ]
+    },
+    {
+      "id": "gateway",
+      "type": "security",
+      "label": "中继网关",
+      "sublabel": "frpc、课程权限与票据",
+      "pos": [
+        530,
+        204
+      ],
+      "size": [
+        164,
+        70
+      ]
+    },
+    {
+      "id": "media",
+      "type": "backend",
+      "label": "直播转封装",
+      "sublabel": "RTMP 拉流 → HLS",
+      "pos": [
+        785,
+        204
+      ],
+      "size": [
+        154,
+        70
+      ]
+    },
+    {
+      "id": "campus",
+      "type": "external",
+      "label": "校园课堂系统",
+      "sublabel": "课程 API、RTMP、录播",
+      "pos": [
+        1016,
+        204
+      ],
+      "size": [
+        159,
+        70
+      ]
+    },
+    {
+      "id": "identity",
+      "type": "external",
+      "label": "手机浏览器",
+      "sublabel": "扫码批准中继设备",
+      "pos": [
+        530,
+        40
+      ],
+      "size": [
+        164,
+        70
+      ]
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "后台任务队列",
+      "sublabel": "下载、转写、识码、答题草稿",
+      "pos": [
+        530,
+        372
+      ],
+      "size": [
+        164,
+        70
+      ]
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "本机持久化",
+      "sublabel": "任务记录与课程文件",
+      "pos": [
+        785,
+        372
+      ],
+      "size": [
+        154,
+        70
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "校园网内 Linux 主机",
+      "wraps": [
+        "gateway",
+        "media",
+        "worker",
+        "store"
+      ],
+      "pad": 23
+    }
+  ],
+  "connections": [
+    {
+      "from": "client",
+      "to": "edge",
+      "label": "HTTPS :443",
+      "variant": "emphasis"
+    },
+    {
+      "from": "edge",
+      "to": "gateway",
+      "label": "frp TLS",
+      "variant": "emphasis"
+    },
+    {
+      "from": "gateway",
+      "to": "media",
+      "label": "鉴权后的 HLS",
+      "variant": "emphasis"
+    },
+    {
+      "from": "media",
+      "to": "campus",
+      "label": "拉 RTMP",
+      "variant": "emphasis"
+    },
+    {
+      "from": "gateway",
+      "to": "identity",
+      "label": "配对批准",
+      "labelAt": [612, 138],
+      "variant": "security"
+    },
+    {
+      "from": "gateway",
+      "to": "worker",
+      "label": "预约与队列",
+      "labelAt": [612, 321]
+    },
+    {
+      "from": "worker",
+      "to": "store",
+      "label": "保存进度和产物"
+    }
+  ]
+}

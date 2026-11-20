@@ -43,7 +43,7 @@ class _PhoneWorkspaceState extends State<PhoneWorkspace> {
             if (player.tiles.any((t) => t.source.live))
               LivePlaybackControls(
                 strategy: widget.app.settings.liveStrategy,
-                transport: widget.app.settings.liveTransport,
+                transport: widget.app.settings.effectiveLiveTransport,
                 onChanged: widget.app.setLivePolicy,
                 onCatchUp: player.catchUpLive,
               ),

@@ -26,7 +26,7 @@ class WorkspacePage extends StatelessWidget {
     final live = app.visibleCourses.where((c) => c.status == 2).toList();
     final policy = LivePlaybackControls(
       strategy: app.settings.liveStrategy,
-      transport: app.settings.liveTransport,
+      transport: app.settings.effectiveLiveTransport,
       onChanged: app.setLivePolicy,
       onCatchUp: player.tiles.any((t) => t.source.live)
           ? player.catchUpLive

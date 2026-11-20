@@ -656,7 +656,11 @@ class _StatusBar extends StatelessWidget {
         : app.connected
         ? '已登录'
         : '未登录';
-    final network = app.settings.external ? '外网代理' : '校园网 / VPN';
+    final network = app.settings.usingRelay
+        ? 'Linux 中继'
+        : app.settings.external
+        ? '外网代理'
+        : '校园网 / VPN';
     final courses = app.page == 0 ? app.filteredCourses : null;
     final pending = courses?.where((c) => c.start == null).length ?? 0;
     return Container(

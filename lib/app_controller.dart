@@ -65,7 +65,7 @@ class AppController extends ChangeNotifier {
     playback = PlaybackController(
       this.api,
       liveStrategy: settings.liveStrategy,
-      liveTransport: settings.liveTransport,
+      liveTransport: settings.effectiveLiveTransport,
     );
     jobs = JobQueue(storage, this.api, settings);
     courseVisibility = CourseVisibility(storage, demo: demo);
@@ -165,6 +165,26 @@ class AppController extends ChangeNotifier {
     message = '正在恢复登录';
     _notify();
     try {
+      if (settings.usingRelay) {
+        final token = await storage.secret('relay_token');
+        if (token.isEmpty) {
+          message = '请扫码连接 Linux 中继。';
+          return;
+        }
+        try {
+          await api.restoreToken(token);
+          if (_closed || generation != _generation) return;
+          connected = true;
+          username = 'Linux 中继';
+          message = '已连接 Linux 中继';
+        } on ApiException catch (error) {
+          if (!error.needsLogin) rethrow;
+          if (_closed || generation != _generation) return;
+          await storage.setSecret('relay_token', '');
+          message = '中继配对已失效，请重新扫码。';
+        }
+        return;
+      }
       automaticLogin = await storage.secret('auto_login') != 'disabled';
       if (!automaticLogin) {
         message = '已退出登录，请连接账号。';
@@ -444,6 +464,19 @@ class AppController extends ChangeNotifier {
     _notify();
   }
 
+  Future<void> connectRelay(String token, String origin) async {
+    final generation = _generation;
+    if (!settings.usingRelay || settings.relayBase != origin || _closed) return;
+    await api.restoreToken(token);
+    if (_closed || generation != _generation) return;
+    await storage.setSecret('relay_token', token);
+    connected = true;
+    username = 'Linux 中继';
+    message = 'Linux 中继配对成功';
+    _notify();
+    await refresh();
+  }
+
   Future<void> refresh() async {
     if (_closed) return;
     await courseVisibility.load();
@@ -650,7 +683,7 @@ class AppController extends ChangeNotifier {
     _notify();
     await playback.updateLivePolicy(
       updated.liveStrategy,
-      updated.liveTransport,
+      updated.effectiveLiveTransport,
     );
   }
 
@@ -671,7 +704,19 @@ class AppController extends ChangeNotifier {
     connected = false;
     setBackgroundScan(false);
     await liveSchedule.clear();
-    await setAutomaticLogin(false);
+    if (settings.usingRelay) {
+      if (api.authenticated) {
+        try {
+          await api.relayRequest('/v1/device', method: 'DELETE');
+        } catch (_) {
+          // The local credential can still be cleared while the relay is offline.
+        }
+      }
+      await storage.setSecret('relay_token', '');
+    } else {
+      await setAutomaticLogin(false);
+      await storage.setSecret('session_token', '');
+    }
     await playback.clear();
     await api.logout();
     connected = false;
@@ -683,7 +728,6 @@ class AppController extends ChangeNotifier {
     status = null;
     _details.clear();
     challenge = null;
-    await storage.setSecret('session_token', '');
     await storage.writeJson('courses.json', []);
     await storage.writeJson('catalog.json', []);
     message = '已退出登录';

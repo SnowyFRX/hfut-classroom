@@ -121,6 +121,9 @@ class HfutApi {
         if (!configuredHosts.contains(next.host)) {
           throw const ApiException('登录跳转到了未配置的主机，请核对服务地址。');
         }
+        if (settings.usingRelay && next.origin != _live.origin) {
+          throw const ApiException('中继请求跳转到了其他服务。');
+        }
         target = next;
         if (code == 303 || ((code == 301 || code == 302) && verb == 'POST')) {
           verb = 'GET';
@@ -134,6 +137,9 @@ class HfutApi {
   }
 
   Future<LoginChallenge> prepareLogin() async {
+    if (settings.usingRelay) {
+      throw const ApiException('请通过中继二维码配对。', needsLogin: true);
+    }
     await cookies.deleteAll();
     _token = '';
     user = {};
@@ -355,10 +361,12 @@ class HfutApi {
   Future<void> restoreToken(String token) async {
     _token = token;
     try {
-      await cookies.saveFromResponse(_live, [
-        Cookie('Token', _token)..path = '/',
-        Cookie('JSESSIONID', _token)..path = '/',
-      ]);
+      if (!settings.usingRelay) {
+        await cookies.saveFromResponse(_live, [
+          Cookie('Token', _token)..path = '/',
+          Cookie('JSESSIONID', _token)..path = '/',
+        ]);
+      }
       user = await _post('/api/login/info', {});
     } catch (_) {
       _token = '';
@@ -381,11 +389,59 @@ class HfutApi {
         target?.port != _live.port) {
       return {};
     }
+    if (settings.usingRelay) return const {};
     return {
       'Token': _token,
       'Cookie': 'Token=$_token; JSESSIONID=$_token',
       'Referer': '${settings.effectiveLiveBase}/live',
     };
+  }
+
+  Future<Map<String, dynamic>> relayRequest(
+    String path, {
+    String method = 'GET',
+    Map<String, dynamic>? data,
+  }) async {
+    if (!settings.usingRelay || !path.startsWith('/v1/')) {
+      throw const ApiException('请先配置中继。');
+    }
+    final response = await _request(
+      _live.resolve(path),
+      method: method,
+      data: data,
+    );
+    final decoded = _decode(response.data);
+    if (decoded['success'] != true) {
+      throw ApiException('${decoded['message'] ?? '中继请求失败'}');
+    }
+    return jsonMap(decoded['data']);
+  }
+
+  Future<void> downloadRelayArtifact(
+    String jobId,
+    String filename,
+    String destination,
+  ) async {
+    if (!settings.usingRelay ||
+        !authenticated ||
+        !RegExp(r'^[a-f0-9]{32}$').hasMatch(jobId) ||
+        !RegExp(r'^[A-Za-z0-9._-]{1,70}$').hasMatch(filename)) {
+      throw const ApiException('中继产物地址无效。');
+    }
+    try {
+      await client.downloadUri(
+        _live.resolve('/v1/jobs/$jobId/$filename'),
+        destination,
+        options: Options(
+          followRedirects: false,
+          headers: {'Token': _token},
+          receiveTimeout: const Duration(seconds: 45),
+          validateStatus: (status) => status == 200,
+        ),
+      );
+    } on DioException {
+      throw const ApiException('无法下载中继任务产物。');
+    }
   }
 
   Map<String, dynamic> _decode(dynamic value) {

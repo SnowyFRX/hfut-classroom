@@ -8,6 +8,7 @@ import '../models/settings.dart';
 import '../models/live_playback.dart';
 import '../services/platform_support.dart';
 import 'common.dart';
+import 'relay_dialogs.dart';
 import 'appearance_section.dart';
 import 'phone_ui.dart';
 
@@ -44,6 +45,7 @@ class _SettingsPageState extends State<SettingsPage> {
       'casBase',
       'ssoService',
       'externalHost',
+      'relayBase',
       'downloadDirectory',
       'ffmpegPath',
       'ffprobePath',
@@ -305,6 +307,15 @@ class _SettingsPageState extends State<SettingsPage> {
               row([field('casBase', 'CAS 地址'), field('liveBase', '直播系统地址')]),
               field('ssoService', 'SSO service 地址'),
               field('externalHost', '外网代理主机（不含协议和端口）'),
+              field('relayBase', 'Linux 中继 HTTPS 地址（留空使用校园平台）'),
+              if (widget.app.settings.usingRelay)
+                TextButton.icon(
+                  onPressed: () => widget.app.connected
+                      ? showRelayJobs(context, widget.app)
+                      : showRelayPair(context, widget.app),
+                  icon: const Icon(Icons.dns_outlined),
+                  label: Text(widget.app.connected ? '中继后台任务' : '扫码连接中继'),
+                ),
             ]),
             section('下载与媒体处理', Icons.download_outlined, [
               if (AppPlatform.mobile)
@@ -448,6 +459,11 @@ class _SettingsPageState extends State<SettingsPage> {
         value('externalHost').contains(RegExp(r'[/ :?#]'))) {
       throw StateError('代理主机应为域名或 IP，不包含协议和端口。');
     }
+    final relay = value('relayBase');
+    final relayUrl = relayOrigin(relay);
+    if (relay.isNotEmpty && relayUrl == null) {
+      throw StateError('中继地址须为 HTTPS 域名，可带端口。');
+    }
     final mb = int.tryParse(value('audioTargetMb'));
     final interval = int.tryParse(value('qrInterval'));
     final cooldown = int.tryParse(value('qrCooldown'));
@@ -474,6 +490,7 @@ class _SettingsPageState extends State<SettingsPage> {
           casBase: value('casBase'),
           ssoService: value('ssoService'),
           externalHost: value('externalHost'),
+          relayBase: relayUrl?.origin ?? '',
           downloadDirectory: value('downloadDirectory'),
           ffmpegPath: value('ffmpegPath'),
           ffprobePath: value('ffprobePath'),
