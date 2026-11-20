@@ -62,40 +62,59 @@ void main() {
     }
   });
 
-  test('agent posts only question and choices from imported quiz data', () async {
-    final client = Dio();
-    client.interceptors.add(
-      InterceptorsWrapper(
-        onRequest: (options, handler) {
-          expect(options.uri.toString(), ClassroomAnswer.endpoint);
-          final body = jsonEncode(options.data);
-          expect(body, contains('互为逆运算'));
-          expect(body, contains('A. 求导'));
-          expect(body, isNot(contains('fixture-answer-key')));
-          handler.resolve(
-            Response(
-              requestOptions: options,
-              data: {
-                'choices': [
-                  {
-                    'message': {'content': '建议选 A。'},
-                  },
-                ],
-              },
-            ),
-          );
-        },
-      ),
-    );
-    final agent = ClassroomAnswer(client: client);
-    addTearDown(agent.close);
-    final result = await agent.generate(
-      apiKey: 'local-test-key',
-      input:
-          '{"body":"<p>互为逆运算</p>","options":[{"key":"A","value":"求导"}],"answers":["fixture-answer-key"]}',
-    );
-    expect(result, '建议选 A。');
-  });
+  const importedDeck = '''
+  {"title":"回顾","slides":[
+    {"body":"这是课件说明，不是题目","slideId":10},
+    {"slideId":11,"problem":{
+      "problemId":2,"problemType":1,"body":"<p>互为逆运算</p>",
+      "options":[{"key":"A","value":"求导"}],"answers":["fixture-answer-key"]
+    }},
+    {"slideId":12,"problem":{
+      "problemId":3,"problemType":5,"body":"<p>第二题</p><p>说明原理</p>"
+    }}
+  ]}
+  ''';
+
+  test(
+    'agent posts only the selected question from an imported deck',
+    () async {
+      final client = Dio();
+      client.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            expect(options.uri.toString(), ClassroomAnswer.endpoint);
+            final body = jsonEncode(options.data);
+            expect(body, contains('互为逆运算'));
+            expect(body, contains('A. 求导'));
+            expect(body, isNot(contains('fixture-answer-key')));
+            expect(body, isNot(contains('第二题')));
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                data: {
+                  'choices': [
+                    {
+                      'message': {'content': '建议选 A。'},
+                    },
+                  ],
+                },
+              ),
+            );
+          },
+        ),
+      );
+      final agent = ClassroomAnswer(client: client);
+      addTearDown(agent.close);
+      final questions = courseHelperQuestions(importedDeck);
+      expect(questions, ['单选题\n互为逆运算\nA. 求导', '简答题\n第二题\n说明原理']);
+      expect(() => classroomQuestion(importedDeck), throwsStateError);
+      final result = await agent.generate(
+        apiKey: 'local-test-key',
+        input: questions.first,
+      );
+      expect(result, '建议选 A。');
+    },
+  );
 
   test('appointment survives reopening and runs once when available', () async {
     final root = await Directory.systemTemp.createTemp('hfut-live-schedule-');

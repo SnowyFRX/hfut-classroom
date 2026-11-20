@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -10,40 +13,63 @@ import 'common.dart';
 
 class ClassroomAssistantMenu extends StatelessWidget {
   final AppController app;
-  const ClassroomAssistantMenu({super.key, required this.app});
+  final bool labeled;
+  const ClassroomAssistantMenu({
+    super.key,
+    required this.app,
+    this.labeled = false,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final hasPpt = app.playback.tiles.any(
-      (tile) => tile.source.live && tile.source.isPpt,
-    );
     return PopupMenuButton<String>(
       tooltip: '课堂助手',
-      icon: const Icon(Icons.school_outlined),
+      icon: labeled ? null : const Icon(Icons.school_outlined, size: 21),
+      child: labeled
+          ? const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.school_outlined, size: 18),
+                  SizedBox(width: 6),
+                  Text('课堂助手'),
+                  Icon(Icons.arrow_drop_down, size: 18),
+                ],
+              ),
+            )
+          : null,
       itemBuilder: (_) => [
-        PopupMenuItem(
-          value: 'scan',
-          enabled: hasPpt || app.pptScanner.background,
-          child: const Text('直播 PPT 扫码'),
-        ),
+        const PopupMenuItem(value: 'scan', child: Text('直播 PPT 扫码')),
         const PopupMenuItem(value: 'answer', child: Text('课堂答题')),
         const PopupMenuItem(value: 'schedule', child: Text('定时播放列表')),
+        if (app.page == 1 && app.playback.tiles.isNotEmpty)
+          const PopupMenuItem(value: 'feishu', child: Text('检测并通知飞书')),
       ],
       onSelected: (action) {
-        if (action == 'schedule') {
-          showLiveSchedule(context, app);
-          return;
+        switch (action) {
+          case 'schedule':
+            showLiveSchedule(context, app);
+          case 'scan':
+            showLivePptScanner(context, app);
+          case 'answer':
+            showDialog<void>(
+              context: context,
+              builder: (_) => _AnswerDialog(app: app),
+            );
+          case 'feishu':
+            guarded(context, () => app.qr.detect(force: true));
         }
-        showDialog<void>(
-          context: context,
-          builder: (_) => action == 'scan'
-              ? _LiveCodeDialog(app: app)
-              : _AnswerDialog(app: app),
-        );
       },
     );
   }
 }
+
+Future<void> showLivePptScanner(BuildContext context, AppController app) =>
+    showDialog<void>(
+      context: context,
+      builder: (_) => _LiveCodeDialog(app: app),
+    );
 
 class _LiveCodeDialog extends StatefulWidget {
   final AppController app;
@@ -91,6 +117,13 @@ class _LiveCodeDialogState extends State<_LiveCodeDialog> {
               title: const Text('后台识别'),
               subtitle: const Text('关闭此窗口后继续识别当前直播的 PPT 画面'),
             ),
+            if (!widget.app.playback.tiles.any(
+              (tile) => tile.source.live && tile.source.isPpt,
+            ))
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text('在课程详情点「播放 PPT 并扫码」，或在播放工作台打开直播的 PPT 通道。'),
+              ),
             Text(code == null ? scanner.status : '用雨课堂或学习通官方客户端扫描当前二维码。'),
             if (code != null) ...[
               const SizedBox(height: 12),
@@ -136,8 +169,58 @@ class _AnswerDialogState extends State<_AnswerDialog> {
   CancelToken? _request;
   Uint8List? _png;
   bool _capturing = false;
+  bool _importing = false;
+  List<String> _questions = const [];
+  int _selectedQuestion = 0;
   String _answer = '';
   String _error = '';
+
+  Future<void> _importQuestions() async {
+    setState(() {
+      _importing = true;
+      _error = '';
+    });
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['json'],
+        dialogTitle: '导入课程助手题目',
+      );
+      if (picked == null || !mounted) return;
+      final path = picked.files.single.path;
+      if (path == null) throw StateError('无法读取所选文件。');
+      final file = File(path);
+      if (await file.length() > 2 * 1024 * 1024) {
+        throw StateError('题目文件须小于 2 MB。');
+      }
+      final questions = courseHelperQuestions(await file.readAsString());
+      if (questions.isEmpty) throw StateError('文件中没有找到可识别的文字题目。');
+      if (!mounted) return;
+      setState(() {
+        _questions = questions;
+        _selectQuestion(0);
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = switch (error) {
+          StateError() => error.message,
+          FormatException() => '文件不是有效的 JSON。',
+          _ => '无法导入题目文件。',
+        };
+      });
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
+  }
+
+  void _selectQuestion(int index) {
+    _selectedQuestion = index;
+    _input.text = _questions[index];
+    _png = null;
+    _answer = '';
+    _error = '';
+  }
 
   Future<void> _capture() async {
     setState(() {
@@ -195,6 +278,7 @@ class _AnswerDialogState extends State<_AnswerDialog> {
   @override
   Widget build(BuildContext context) {
     final busy = _request != null;
+    final preparing = _capturing || _importing;
     final png = _png;
     return AlertDialog(
       title: const Text('课堂答题'),
@@ -204,6 +288,29 @@ class _AnswerDialogState extends State<_AnswerDialog> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (_questions.length > 1)
+              DropdownButton<int>(
+                isExpanded: true,
+                value: _selectedQuestion,
+                onChanged: busy || preparing
+                    ? null
+                    : (index) {
+                        if (index != null) {
+                          setState(() => _selectQuestion(index));
+                        }
+                      },
+                items: [
+                  for (final (index, question) in _questions.indexed)
+                    DropdownMenuItem(
+                      value: index,
+                      child: Text(
+                        '${index + 1}. ${question.replaceAll('\n', ' ')}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+              ),
             TextField(
               controller: _input,
               enabled: !busy,
@@ -221,13 +328,18 @@ class _AnswerDialogState extends State<_AnswerDialog> {
               spacing: 8,
               children: [
                 OutlinedButton.icon(
-                  onPressed: busy || _capturing ? null : _capture,
+                  onPressed: busy || preparing ? null : _importQuestions,
+                  icon: const Icon(Icons.file_open_outlined),
+                  label: Text(_importing ? '正在导入…' : '导入课程助手题目'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: busy || preparing ? null : _capture,
                   icon: const Icon(Icons.screenshot_monitor_outlined),
                   label: Text(_capturing ? '正在截取…' : '截取当前 PPT'),
                 ),
                 if (png != null)
                   TextButton(
-                    onPressed: busy || _capturing
+                    onPressed: busy || preparing
                         ? null
                         : () => setState(() => _png = null),
                     child: const Text('移除截图'),
@@ -269,7 +381,7 @@ class _AnswerDialogState extends State<_AnswerDialog> {
           child: Text(busy ? '取消生成' : '关闭'),
         ),
         FilledButton(
-          onPressed: busy || _capturing ? null : _generate,
+          onPressed: busy || preparing ? null : _generate,
           child: const Text('生成建议答案'),
         ),
       ],

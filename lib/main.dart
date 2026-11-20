@@ -141,7 +141,7 @@ Future<void> main(List<String> args) async {
         center: true,
         title: detached
             ? '${arguments['title']} · ${jsonMap(arguments['source'])['name']}'
-            : classroomTitle,
+            : classroomWindowTitle,
         backgroundColor: AppPalette.from(appearance, brightness).canvas,
       ),
       () async {

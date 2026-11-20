@@ -3,19 +3,57 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:html/parser.dart' as html;
 
-/// Accept a manually provided Rain Classroom problem in the data format used
-/// by AneryCoft/course_helper, or a plain-text question. Only the problem
-/// statement and choices are retained; answers and account data are ignored.
+/// Accept plain text or a single Rain Classroom problem in course_helper format.
 String classroomQuestion(String input) {
   final text = input.trim();
-  if (!text.startsWith('{')) return text;
-  final Object? decoded;
+  if (!text.startsWith('{') && !text.startsWith('[')) return text;
   try {
-    decoded = jsonDecode(text);
+    final problems = courseHelperQuestions(text);
+    if (problems.length > 1) throw StateError('课件有多道题，请先导入课件并选择一道。');
+    if (problems.isNotEmpty) return problems.single;
+    throw StateError('JSON 中没有可识别的题目，请导入课件或粘贴题目文字。');
   } on FormatException {
     return text;
   }
-  if (decoded is! Map || decoded['body'] is! String) return text;
+}
+
+/// Supports the upstream Problem object and Presentation.slides[].problem.
+/// Read only question fields. Do not consume remote media URLs or official
+/// answers from the imported document.
+List<String> courseHelperQuestions(String input) {
+  final problems = <String>[];
+  final root = jsonDecode(input);
+  void collect(Object? value, int depth) {
+    if (depth > 8 || problems.length >= 200) return;
+    if (value is List) {
+      for (final element in value) {
+        collect(element, depth + 1);
+        if (problems.length >= 200) break;
+      }
+    } else if (value is Map) {
+      if (value['body'] is String) {
+        final formatted = _formatProblem(value);
+        if (formatted.isNotEmpty) problems.add(formatted);
+        return;
+      }
+      final slides = value['slides'];
+      if (slides is List) {
+        for (final slide in slides.whereType<Map>()) {
+          collect(slide['problem'], depth + 1);
+          if (problems.length >= 200) break;
+        }
+      }
+      for (final key in ['problem', 'problems', 'data']) {
+        collect(value[key], depth + 1);
+      }
+    }
+  }
+
+  collect(root, 0);
+  return problems;
+}
+
+String _formatProblem(Map<dynamic, dynamic> problem) {
   String plain(Object? value) =>
       html
           .parseFragment(
@@ -29,14 +67,28 @@ String classroomQuestion(String input) {
           .text
           ?.trim() ??
       '';
-  final choices = decoded['options'];
-  return [
-    plain(decoded['body']),
-    if (choices is List)
-      for (final choice in choices.whereType<Map>())
-        if (plain(choice['value']).isNotEmpty)
-          '${plain(choice['key'])}. ${plain(choice['value'])}',
-  ].where((part) => part.isNotEmpty).join('\n');
+  final body = plain(problem['body']);
+  if (body.isEmpty) return '';
+  final choices = problem['options'];
+  final type = switch (problem['problemType']) {
+    1 => '单选题',
+    2 => '多选题',
+    3 => '投票题',
+    4 => '填空题',
+    5 => '简答题',
+    6 => '判断题',
+    _ => '',
+  };
+  final parts = [if (type.isNotEmpty) type, body];
+  if (choices is List) {
+    for (final choice in choices.whereType<Map>()) {
+      final value = plain(choice['value']);
+      if (value.isEmpty) continue;
+      final key = plain(choice['key']);
+      parts.add(key.isEmpty ? value : '$key. $value');
+    }
+  }
+  return parts.join('\n');
 }
 
 class ClassroomAnswer {

@@ -10,7 +10,6 @@ import '../services/playback.dart';
 import '../services/replay_peers.dart';
 import '../services/platform_support.dart';
 import 'common.dart';
-import 'classroom_assistant.dart';
 import 'course_visibility.dart';
 import 'phone_ui.dart';
 import 'phone_workspace.dart';
@@ -36,12 +35,7 @@ class WorkspacePage extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(child: policy),
-              ClassroomAssistantMenu(app: app),
-            ],
-          ),
+          policy,
           SizedBox(height: 16),
           Panel(
             child: Row(
@@ -177,7 +171,6 @@ class WorkspacePage extends StatelessWidget {
                 tooltip: '关闭全部画面',
                 icon: Icon(Icons.close),
               ),
-              ClassroomAssistantMenu(app: app),
             ],
           ),
         ),

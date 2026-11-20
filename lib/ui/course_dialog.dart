@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../app_controller.dart';
 import '../models/course.dart';
 import '../models/job.dart';
 import '../services/platform_support.dart';
+import 'classroom_assistant.dart';
 import 'common.dart';
 import 'course_visibility.dart';
 import 'live_schedule_dialog.dart';
@@ -110,25 +113,26 @@ class _CourseDialogState extends State<CourseDialog> {
       : replay
       ? detail!.recordings
       : detail!.streams;
-  Future<void> _play({bool detached = false}) async {
-    if (starting || selected.isEmpty) return;
-    final chosen = sources.where((s) => selected.contains(s.id)).toList();
+  Future<void> _play({bool detached = false, MediaSource? scanPpt}) async {
+    if (starting) return;
+    final chosen = sources
+        .where((source) => source == scanPpt || selected.contains(source.id))
+        .toList();
+    if (chosen.isEmpty) return;
     setState(() => starting = true);
     if (!detached) {
       final app = widget.app;
       final course = widget.course;
       final feedback = Navigator.of(context).context;
       Navigator.pop(context);
-      await guarded(feedback, () => app.play(course, chosen));
+      final opening = guarded(feedback, () => app.play(course, chosen));
+      if (scanPpt != null) unawaited(showLivePptScanner(feedback, app));
+      await opening;
       return;
     }
     await guarded(context, () async {
-      if (detached) {
-        for (final source in chosen) {
-          await widget.app.playback.openWindow(source);
-        }
-      } else {
-        await widget.app.play(widget.course, chosen);
+      for (final source in chosen) {
+        await widget.app.playback.openWindow(source);
       }
       if (mounted) Navigator.pop(context);
     });
@@ -192,9 +196,9 @@ class _CourseDialogState extends State<CourseDialog> {
   @override
   Widget build(BuildContext context) {
     final course = widget.course;
-    final relayPpt = !replay && widget.app.settings.usingRelay
-        ? sources.where((source) => source.isPpt).firstOrNull
-        : null;
+    final livePpt = sources
+        .where((source) => source.live && source.isPpt)
+        .firstOrNull;
     final content = SizedBox(
       width: 850,
       height: 570,
@@ -403,10 +407,10 @@ class _CourseDialogState extends State<CourseDialog> {
               runSpacing: 8,
               alignment: WrapAlignment.end,
               children: [
-                if (relayPpt != null)
+                if (livePpt != null && widget.app.settings.usingRelay)
                   OutlinedButton.icon(
                     onPressed: () =>
-                        showRelayPptJob(context, widget.app, course, relayPpt),
+                        showRelayPptJob(context, widget.app, course, livePpt),
                     icon: const Icon(Icons.dns_outlined, size: 17),
                     label: const Text('中继 PPT 任务'),
                   ),
@@ -432,6 +436,12 @@ class _CourseDialogState extends State<CourseDialog> {
                         scheduleCourse(context, widget.app, course, selected),
                     icon: const Icon(Icons.schedule, size: 17),
                     label: const Text('定时播放'),
+                  ),
+                if (livePpt != null)
+                  OutlinedButton.icon(
+                    onPressed: starting ? null : () => _play(scanPpt: livePpt),
+                    icon: const Icon(Icons.qr_code_scanner_outlined, size: 17),
+                    label: const Text('播放 PPT 并扫码'),
                   ),
                 if (AppPlatform.desktop)
                   OutlinedButton.icon(

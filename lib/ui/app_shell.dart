@@ -6,6 +6,7 @@ import '../app_controller.dart';
 import '../models/appearance.dart';
 import '../services/platform_support.dart';
 import 'calendar_page.dart';
+import 'classroom_assistant.dart';
 import 'common.dart';
 import 'course_dialog.dart';
 import 'jobs_page.dart';
@@ -17,6 +18,9 @@ import 'settings_page.dart';
 import 'workspace_page.dart';
 
 const classroomTitle = '工大课堂直播姬';
+const classroomWindowTitle = bool.fromEnvironment('HFUT_ASSISTANT_PREVIEW')
+    ? '工大课堂直播姬 · 课堂助手预览'
+    : classroomTitle;
 
 class AppShell extends StatelessWidget {
   final AppController app;
@@ -282,6 +286,10 @@ class _MobileShell extends StatelessWidget {
                             ],
                           ),
                         ),
+                        ClassroomAssistantMenu(
+                          app: app,
+                          labeled: !phoneLayout(context),
+                        ),
                         IconButton(
                           tooltip:
                               Theme.of(context).brightness == Brightness.dark
@@ -486,7 +494,7 @@ class _WindowHeader extends StatelessWidget {
                 child: Row(
                   children: [
                     const Text(
-                      classroomTitle,
+                      classroomWindowTitle,
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
@@ -516,13 +524,7 @@ class _WindowHeader extends StatelessWidget {
                 style: TextStyle(fontSize: 11, color: p.mutedText),
               ),
             ),
-          if (app.page == 1 && app.playback.tiles.isNotEmpty)
-            IconButton(
-              tooltip: '检测 PPT 二维码',
-              onPressed: () =>
-                  guarded(context, () => app.qr.detect(force: true)),
-              icon: const Icon(Icons.qr_code_scanner_outlined, size: 18),
-            ),
+          ClassroomAssistantMenu(app: app, labeled: true),
           IconButton(
             tooltip: Theme.of(context).brightness == Brightness.dark
                 ? '切换亮色'
