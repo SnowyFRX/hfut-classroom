@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:path/path.dart' as p;
 import 'package:webview_all/webview_all.dart';
-import 'package:webview_all_linux/webview_all_linux.dart';
-import 'package:webview_all_windows/webview_all_windows.dart';
 
+import '../services/classroom_accounts.dart';
+import '../services/classroom_courses.dart';
 import '../services/classroom_materials.dart';
+import '../services/classroom_webview.dart';
 import '../services/storage.dart';
 import 'common.dart';
 
@@ -15,12 +15,14 @@ class ClassroomPortal extends StatefulWidget {
   final ClassroomLink entry;
   final AppStorage storage;
   final VoidCallback onClose;
+  final ClassroomAccount? account;
 
   const ClassroomPortal({
     super.key,
     required this.entry,
     required this.storage,
     required this.onClose,
+    this.account,
   });
 
   @override
@@ -28,10 +30,11 @@ class ClassroomPortal extends StatefulWidget {
 }
 
 class _ClassroomPortalState extends State<ClassroomPortal> {
-  static const _engineTimeout = Duration(seconds: 12);
   WebViewSession? _session;
+  WebViewProfile? _profile;
+  Future<List<PlatformCourse>>? _courses;
   Timer? _loadTimer;
-  late String _host = widget.entry.url.host;
+  late Uri _currentUrl = widget.entry.url;
   String? _error;
   int? _progress = 0;
   bool _initializing = true;
@@ -45,27 +48,22 @@ class _ClassroomPortalState extends State<ClassroomPortal> {
 
   Future<void> _initialize() async {
     WebViewSession? pending;
+    WebViewProfile? pendingProfile;
     try {
-      final profile = p.join(widget.storage.root.path, 'classroom_webview');
-      if (Platform.isWindows) {
-        await WindowsWebViewController.ensureEnvironment(
-          userDataPath: profile,
-        ).timeout(_engineTimeout);
-      } else if (Platform.isLinux) {
-        await LinuxWebViewController.ensureEnvironment(
-          userDataPath: p.join(profile, 'data'),
-          cachePath: p.join(profile, 'cache'),
-        ).timeout(_engineTimeout);
+      await prepareClassroomWebView(widget.storage);
+      if (!mounted) return;
+      if (widget.account case final account?) {
+        pendingProfile = await openClassroomWebView(
+          WebViewProfile.create(name: account.profileName),
+          (profile) => profile.close(),
+        );
+        if (pendingProfile == null) {
+          throw StateError('当前系统 WebView 无法打开独立账号会话。');
+        }
       }
       if (!mounted) return;
-      final opening = WebViewSession.create(mode: WebViewSessionMode.shared);
-      try {
-        pending = await opening.timeout(_engineTimeout);
-      } on TimeoutException {
-        opening.then((session) => session?.close()).ignore();
-        rethrow;
-      }
-      if (pending == null) throw StateError('WebView unavailable');
+      pending = await openClassroomSession(pendingProfile);
+      if (pending == null) throw StateError('无法打开当前账号的会话。');
       if (!mounted) return;
       final controller = pending.controller;
       await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
@@ -85,12 +83,13 @@ class _ClassroomPortalState extends State<ClassroomPortal> {
           onUrlChange: (change) {
             final url = Uri.tryParse(change.url ?? '');
             if (mounted && url != null && url.host.isNotEmpty) {
-              setState(() => _host = url.host);
+              setState(() => _currentUrl = url);
               unawaited(_updateBackButton(controller));
             }
           },
           onWebResourceError: (error) {
-            if (error.isForMainFrame == true) {
+            if (error.isForMainFrame == true &&
+                !classroomNavigationWasCanceled(error)) {
               _endLoad('平台页面加载失败，请检查网络后重试。');
             }
           },
@@ -105,20 +104,25 @@ class _ClassroomPortalState extends State<ClassroomPortal> {
       final ready = pending;
       setState(() {
         _session = ready;
+        _profile = pendingProfile;
         _initializing = false;
       });
       pending = null;
+      pendingProfile = null;
       await _load(() => controller.loadRequest(widget.entry.url));
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
       setState(() => _initializing = false);
       _endLoad(
-        Platform.isWindows
+        error is StateError
+            ? error.message
+            : Platform.isWindows
             ? '无法启动内嵌浏览器，请检查 Microsoft Edge WebView2 运行库。'
             : '无法启动内嵌浏览器，请检查系统 WebView 是否可用。',
       );
     } finally {
       await pending?.close().catchError((Object _) {});
+      await pendingProfile?.close().catchError((Object _) {});
     }
   }
 
@@ -198,10 +202,29 @@ class _ClassroomPortalState extends State<ClassroomPortal> {
     });
   }
 
+  void _readCourses() {
+    final courses = readPlatformCourses(
+      widget.entry.platform,
+      _currentUrl,
+      _profile,
+    );
+    courses.ignore();
+    setState(() => _courses = courses);
+  }
+
+  void _back() {
+    if (_courses == null) {
+      widget.onClose();
+    } else {
+      setState(() => _courses = null);
+    }
+  }
+
   @override
   void dispose() {
     _loadTimer?.cancel();
     _session?.close().ignore();
+    _profile?.close().ignore();
     super.dispose();
   }
 
@@ -210,6 +233,7 @@ class _ClassroomPortalState extends State<ClassroomPortal> {
     final controller = _session?.controller;
     final progress = _progress;
     final error = _error;
+    final courses = _courses;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -218,8 +242,8 @@ class _ClassroomPortalState extends State<ClassroomPortal> {
           child: Row(
             children: [
               IconButton(
-                tooltip: '返回平台列表',
-                onPressed: widget.onClose,
+                tooltip: courses == null ? '返回平台列表' : '返回平台网页',
+                onPressed: _back,
                 icon: const Icon(Icons.arrow_back),
               ),
               Expanded(
@@ -233,7 +257,7 @@ class _ClassroomPortalState extends State<ClassroomPortal> {
                       style: Theme.of(context).textTheme.titleSmall,
                     ),
                     Text(
-                      _host,
+                      '${_currentUrl.host} · ${widget.account?.label ?? '默认会话'}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.bodySmall,
@@ -241,24 +265,33 @@ class _ClassroomPortalState extends State<ClassroomPortal> {
                   ],
                 ),
               ),
-              IconButton(
-                tooltip: '返回上一网页',
-                onPressed: controller != null && _canGoBack
-                    ? () => _load(controller.goBack)
-                    : null,
-                icon: const Icon(Icons.chevron_left),
-              ),
-              IconButton(
-                tooltip: '刷新平台页面',
-                onPressed: _initializing ? null : _refresh,
-                icon: const Icon(Icons.refresh),
-              ),
+              if (courses == null) ...[
+                IconButton(
+                  tooltip: '读取平台课程',
+                  onPressed: controller != null && progress == null
+                      ? _readCourses
+                      : null,
+                  icon: const Icon(Icons.format_list_bulleted),
+                ),
+                IconButton(
+                  tooltip: '返回上一网页',
+                  onPressed: controller != null && _canGoBack
+                      ? () => _load(controller.goBack)
+                      : null,
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                IconButton(
+                  tooltip: '刷新平台页面',
+                  onPressed: _initializing ? null : _refresh,
+                  icon: const Icon(Icons.refresh),
+                ),
+              ],
             ],
           ),
         ),
-        if (progress != null)
+        if (courses == null && progress != null)
           LinearProgressIndicator(value: progress > 0 ? progress / 100 : null),
-        if (error != null)
+        if (courses == null && error != null)
           Material(
             color: Theme.of(context).colorScheme.errorContainer,
             child: Padding(
@@ -275,11 +308,59 @@ class _ClassroomPortalState extends State<ClassroomPortal> {
             ),
           ),
         Expanded(
-          child: controller == null
+          child: courses != null
+              ? _CourseResults(future: courses, onRetry: _readCourses)
+              : controller == null
               ? ColoredBox(color: context.palette.canvas)
               : WebViewWidget(controller: controller),
         ),
       ],
     );
   }
+}
+
+class _CourseResults extends StatelessWidget {
+  final Future<List<PlatformCourse>> future;
+  final VoidCallback onRetry;
+
+  const _CourseResults({required this.future, required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<List<PlatformCourse>>(
+    future: future,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      final courses = snapshot.data;
+      if (courses == null || courses.isEmpty) {
+        final error = snapshot.error;
+        return EmptyState(
+          icon: Icons.list_alt_outlined,
+          title: courses == null ? '课程读取失败' : '当前账号暂无课程',
+          detail: error is StateError ? error.message : '课程由当前平台账号提供。',
+          action: OutlinedButton(onPressed: onRetry, child: const Text('重新读取')),
+        );
+      }
+      return ListView.separated(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        itemCount: courses.length,
+        separatorBuilder: (_, _) => const Divider(height: 1),
+        itemBuilder: (_, index) {
+          final course = courses[index];
+          final subtitle = [
+            course.teacher,
+            course.classroom,
+          ].where((value) => value.isNotEmpty).join(' · ');
+          return Material(
+            color: context.palette.panel,
+            child: ListTile(
+              title: Text(course.name),
+              subtitle: subtitle.isEmpty ? null : Text(subtitle),
+            ),
+          );
+        },
+      );
+    },
+  );
 }

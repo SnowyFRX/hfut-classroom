@@ -1,8 +1,11 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:webview_all/webview_all.dart';
 
 import '../app_controller.dart';
+import '../services/classroom_accounts.dart';
 import '../services/classroom_materials.dart';
+import '../services/classroom_webview.dart';
 import 'classroom_assistant.dart';
 import 'classroom_portal.dart';
 import 'common.dart';
@@ -54,6 +57,10 @@ class _PlatformCoursesState extends State<_PlatformCourses> {
   static const _linksFile = 'classroom_links.json';
   final _links = <ClassroomLink>[];
   bool _saving = false;
+  bool _accountsReady = false;
+  bool _changingAccount = false;
+  ClassroomAccounts _accounts = const ClassroomAccounts();
+  late final _accountStore = ClassroomAccountStore(widget.app.storage);
   ClassroomLink? _portal;
 
   void _openPlatform(ClassroomLink entry) => setState(() => _portal = entry);
@@ -62,7 +69,90 @@ class _PlatformCoursesState extends State<_PlatformCourses> {
   void initState() {
     super.initState();
     _loadLinks();
+    _loadAccounts();
   }
+
+  Future<void> _loadAccounts() => guarded(context, () async {
+    try {
+      final accounts = await _accountStore.load();
+      if (mounted) setState(() => _accounts = accounts);
+    } finally {
+      if (mounted) setState(() => _accountsReady = true);
+    }
+  });
+
+  Future<void> _changeAccount(CoursePlatform platform, String choice) async {
+    setState(() => _changingAccount = true);
+    try {
+      await guarded(context, () async {
+        if (choice == 'new') {
+          await prepareClassroomWebView(widget.app.storage);
+          final support = await WebViewSession.getCapabilities().timeout(
+            classroomWebViewTimeout,
+          );
+          if (!mounted) return;
+          if (!support.namedProfiles ||
+              !support.canClose ||
+              !support.relatedControllers) {
+            throw StateError('当前系统 WebView 暂不支持独立账号会话。');
+          }
+          final label = await _accountName(platform);
+          if (!mounted || label == null) return;
+          final accounts = await _accountStore.add(platform, label);
+          if (!mounted) return;
+          setState(() {
+            _accounts = accounts;
+            _portal = _platformHome(platform);
+          });
+        } else {
+          final accounts = await _accountStore.select(
+            platform,
+            choice.isEmpty ? null : choice,
+          );
+          if (mounted) setState(() => _accounts = accounts);
+        }
+      });
+    } finally {
+      if (mounted) setState(() => _changingAccount = false);
+    }
+  }
+
+  Future<String?> _accountName(CoursePlatform platform) {
+    var label = '';
+    return showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('添加${platform.label}账号'),
+        content: TextField(
+          autofocus: true,
+          maxLength: 40,
+          decoration: const InputDecoration(
+            labelText: '账号备注',
+            helperText: '用来区分本机保存的登录会话',
+          ),
+          onChanged: (value) => label = value.trim(),
+          onSubmitted: (_) {
+            if (label.isNotEmpty) Navigator.pop(context, label);
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (label.isNotEmpty) Navigator.pop(context, label);
+            },
+            child: const Text('添加并登录'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  ClassroomLink _platformHome(CoursePlatform platform) =>
+      ClassroomLink(platform, platform.label, Uri.parse(platform.home));
 
   Future<List<ClassroomLink>> _savedLinks() async {
     final raw = await widget.app.storage.readJson(_linksFile);
@@ -129,6 +219,7 @@ class _PlatformCoursesState extends State<_PlatformCourses> {
       return ClassroomPortal(
         entry: portal,
         storage: widget.app.storage,
+        account: _accounts.selected(portal.platform),
         onClose: () => setState(() => _portal = null),
       );
     }
@@ -144,7 +235,7 @@ class _PlatformCoursesState extends State<_PlatformCourses> {
           children: [
             Text('账号与课程', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
-            const Text('在客户端内登录和切换账号，课堂活动按平台发布的内容显示。'),
+            const Text('点击平台进入课程。使用右侧菜单添加账号或切换会话。'),
             const SizedBox(height: 12),
             for (final platform in CoursePlatform.values)
               ListTile(
@@ -156,18 +247,34 @@ class _PlatformCoursesState extends State<_PlatformCourses> {
                 ),
                 title: Text(platform.label),
                 subtitle: Text(
-                  platform == CoursePlatform.chaoxing
-                      ? '签到、选人、讨论、评分、投票、问卷、练习、作业与群聊'
-                      : '课程、教学日志、课件、签到与课堂练习',
+                  '当前会话：${_accounts.selected(platform)?.label ?? '默认会话'}',
                 ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _openPlatform(
-                  ClassroomLink(
-                    platform,
-                    platform.label,
-                    Uri.parse(platform.home),
-                  ),
+                trailing: PopupMenuButton<String>(
+                  tooltip: '${platform.label}账号会话',
+                  enabled: _accountsReady && !_changingAccount,
+                  icon: const Icon(Icons.manage_accounts_outlined),
+                  onSelected: (choice) => _changeAccount(platform, choice),
+                  itemBuilder: (_) => [
+                    CheckedPopupMenuItem(
+                      value: '',
+                      checked: _accounts.selected(platform) == null,
+                      child: const Text('默认会话'),
+                    ),
+                    for (final account in _accounts.accounts.where(
+                      (item) => item.platform == platform,
+                    ))
+                      CheckedPopupMenuItem(
+                        value: account.id,
+                        checked: _accounts.selected(platform)?.id == account.id,
+                        child: Text(account.label),
+                      ),
+                    const PopupMenuDivider(),
+                    const PopupMenuItem(value: 'new', child: Text('添加账号')),
+                  ],
                 ),
+                onTap: !_accountsReady || _changingAccount
+                    ? null
+                    : () => _openPlatform(_platformHome(platform)),
               ),
           ],
         ),
@@ -189,7 +296,9 @@ class _PlatformCoursesState extends State<_PlatformCourses> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: Text(link.platform.label),
-                onTap: () => _openPlatform(link),
+                onTap: !_accountsReady || _changingAccount
+                    ? null
+                    : () => _openPlatform(link),
                 trailing: PopupMenuButton<bool>(
                   tooltip: '管理链接',
                   enabled: !_saving,

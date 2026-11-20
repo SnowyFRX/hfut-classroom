@@ -74,7 +74,7 @@ void main() {
       expect(find.text('雨课堂'), findsOneWidget);
       await tester.tap(find.text('学习通'));
       await tester.pump();
-      expect(find.text('i.chaoxing.com'), findsOneWidget);
+      expect(find.textContaining('i.chaoxing.com'), findsOneWidget);
       expect(find.byTooltip('返回平台列表'), findsOneWidget);
       expect(find.text('扫码与定时'), findsOneWidget);
       await tester.tap(find.byTooltip('返回平台列表'));

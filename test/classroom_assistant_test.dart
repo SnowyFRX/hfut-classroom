@@ -4,7 +4,10 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hfut_live/models/course.dart';
+import 'package:hfut_live/services/classroom_accounts.dart';
 import 'package:hfut_live/services/classroom_answer.dart';
+import 'package:hfut_live/services/classroom_courses.dart';
+import 'package:hfut_live/services/classroom_webview.dart';
 import 'package:hfut_live/services/classroom_materials.dart';
 import 'package:hfut_live/services/live_health.dart';
 import 'package:hfut_live/services/live_schedule.dart';
@@ -12,8 +15,91 @@ import 'package:hfut_live/services/qr_notifier.dart';
 import 'package:hfut_live/services/storage.dart';
 import 'package:image/image.dart' as image;
 import 'package:zxing2/qrcode.dart';
+import 'package:webview_all/webview_all.dart' show WebResourceError;
 
 void main() {
+  test('named browser accounts persist independently per platform', () async {
+    final root = await Directory.systemTemp.createTemp(
+      'hfut-classroom-accounts-',
+    );
+    addTearDown(() => root.delete(recursive: true));
+    final store = ClassroomAccountStore(AppStorage(root));
+    final first = (await store.add(
+      CoursePlatform.rain,
+      '雨课堂一',
+    )).selected(CoursePlatform.rain)!;
+    final second = (await store.add(
+      CoursePlatform.rain,
+      '雨课堂二',
+    )).selected(CoursePlatform.rain)!;
+    final chaoxing = (await store.add(
+      CoursePlatform.chaoxing,
+      '学习通一',
+    )).selected(CoursePlatform.chaoxing)!;
+    expect(first.profileName, isNot(second.profileName));
+    await store.select(CoursePlatform.rain, first.id);
+    final reopened = ClassroomAccountStore(AppStorage(root));
+    final saved = await reopened.load();
+    expect(saved.selected(CoursePlatform.rain)?.id, first.id);
+    expect(saved.selected(CoursePlatform.chaoxing)?.id, chaoxing.id);
+    await expectLater(
+      store.select(CoursePlatform.chaoxing, second.id),
+      throwsStateError,
+    );
+    final reset = await reopened.select(CoursePlatform.rain, null);
+    expect(reset.selected(CoursePlatform.rain), isNull);
+    expect(reset.selected(CoursePlatform.chaoxing)?.id, chaoxing.id);
+  });
+
+  test('course lists parse both upstream schemas and reject a login page', () {
+    final chaoxing = parsePlatformCourses(CoursePlatform.chaoxing, '''
+    {"result":1,"channelList":[
+      {"content":{"state":0,"name":"一班","course":{"data":[{"name":"信号与系统","teacherfactor":"张老师"}]}}},
+      {"content":{"state":1,"course":{"data":[{"name":"已归档课程"}]}}}
+    ]}
+    ''');
+    expect(chaoxing.single.name, '信号与系统');
+    expect(chaoxing.single.classroom, '一班');
+    final rain = parsePlatformCourses(
+      CoursePlatform.rain,
+      jsonEncode(
+        '{"code":0,"data":[{"course_name":"程序设计","teacher":{"name":"李老师"}}]}',
+      ),
+    );
+    expect(rain.single.teacher, '李老师');
+    expect(
+      () => parsePlatformCourses(CoursePlatform.rain, '<html>登录</html>'),
+      throwsStateError,
+    );
+    expect(
+      () => platformCourseEndpoint(
+        CoursePlatform.rain,
+        Uri.parse('https://open.weixin.qq.com/'),
+      ),
+      throwsStateError,
+    );
+  });
+
+  test('a cancelled web navigation is distinct from connection failure', () {
+    expect(
+      classroomNavigationWasCanceled(
+        const WebResourceError(
+          errorCode: 14,
+          description: 'WebErrorStatusOperationCanceled',
+        ),
+      ),
+      isTrue,
+    );
+    expect(
+      classroomNavigationWasCanceled(
+        const WebResourceError(
+          errorCode: 7,
+          description: 'WebErrorStatusTimeout',
+        ),
+      ),
+      isFalse,
+    );
+  });
   test('frozen playback recovers while deliberate pause is respected', () {
     final health = LiveHealth();
     bool check(
