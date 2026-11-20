@@ -75,7 +75,7 @@ void main() {
         const Size(800, 420),
       ]) {
         tester.view.physicalSize = size;
-        for (var page = 0; page < 5; page++) {
+        for (var page = 0; page < 6; page++) {
           app.navigate(page);
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull, reason: '$size page $page');

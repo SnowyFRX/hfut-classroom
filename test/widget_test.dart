@@ -68,20 +68,37 @@ void main() {
       expect(tester.getSize(statusBar).width, 1000);
       expect(find.text('${app.filteredCourses.length} 条记录'), findsOneWidget);
       expect(tester.takeException(), isNull);
-      await tester.tap(find.text('课堂助手'));
+      await tester.tap(find.text('课程助手'));
+      await tester.pumpAndSettle();
+      expect(find.text('学习通'), findsOneWidget);
+      expect(find.text('雨课堂'), findsOneWidget);
+      await tester.tap(find.text('保存课程链接'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextField, '名称'), '我的课');
+      await tester.enterText(
+        find.widgetWithText(TextField, '官方课程或活动链接'),
+        'https://www.yuketang.cn/v2/web/index',
+      );
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(find.text('我的课'), findsOneWidget);
+      await tester.tap(find.text('扫码与定时'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('直播 PPT 扫码'));
       await tester.pumpAndSettle();
       expect(find.textContaining('播放 PPT 并扫码'), findsOneWidget);
       await tester.tap(find.text('关闭'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('课堂助手'));
+      await tester.tap(find.text('课件与答题'));
       await tester.pumpAndSettle();
+      expect(find.text('导入雨课堂课件 JSON'), findsOneWidget);
       await tester.tap(find.text('课堂答题'));
       await tester.pumpAndSettle();
       expect(find.text('导入课程助手题目'), findsOneWidget);
       expect(find.text('截取当前 PPT'), findsOneWidget);
       await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      app.navigate(0);
       await tester.pumpAndSettle();
       await tester.tap(find.text('月历'));
       await tester.pumpAndSettle();
@@ -168,7 +185,7 @@ void main() {
       await tester.tap(find.text('应用颜色'));
       await tester.pumpAndSettle();
       expect(app.appearance.customAccent, 0xffd9305a);
-      for (var page = 0; page < 5; page++) {
+      for (var page = 0; page < 6; page++) {
         app.navigate(page);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
@@ -207,7 +224,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(app.query, isEmpty);
       tester.view.physicalSize = const Size(920, 720);
-      for (var page = 0; page < 5; page++) {
+      for (var page = 0; page < 6; page++) {
         app.navigate(page);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);

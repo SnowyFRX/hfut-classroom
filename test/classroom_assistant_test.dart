@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hfut_live/models/course.dart';
 import 'package:hfut_live/services/classroom_answer.dart';
+import 'package:hfut_live/services/classroom_materials.dart';
 import 'package:hfut_live/services/live_health.dart';
 import 'package:hfut_live/services/live_schedule.dart';
 import 'package:hfut_live/services/qr_notifier.dart';
@@ -115,6 +116,43 @@ void main() {
       expect(result, '建议选 A。');
     },
   );
+
+  test(
+    'deck retains slide order, notes and questions without embedded markup',
+    () {
+      final deck = ClassroomDeck.parse('''
+    {"data":{"title":"复习课","slides":[
+      {"cover":"https://cdn.example.net/image.png",
+       "coverAlt":"https://qn-s0.yuketang.cn/class/1.png",
+       "shapes":[{"Text":"<p>第一章</p><script>secret()</script>"}],
+       "note":"<p>复习</p>"},
+      {"problem":{"body":"第二题","options":[{"key":"B","value":"选项"}]}}
+    ]}}
+    ''');
+      expect(deck.title, '复习课');
+      expect(deck.slides, hasLength(2));
+      expect(deck.slides.first.text, '第一章');
+      expect(deck.slides.first.note, '复习');
+      expect(deck.slides.first.cover!.host, 'qn-s0.yuketang.cn');
+      expect(deck.slides.last.question, '第二题\nB. 选项');
+    },
+  );
+
+  test('saved classroom links accept official HTTPS origins', () {
+    final link = ClassroomLink.parse('复习课', 'https://i.chaoxing.com/')!;
+    expect(
+      ClassroomLink.fromJson(link.toJson())?.platform,
+      CoursePlatform.chaoxing,
+    );
+    for (final url in [
+      'http://i.chaoxing.com/',
+      'https://chaoxing.com.example.net/',
+      'https://admin@i.chaoxing.com/',
+      'https://i.chaoxing.com:8080/',
+    ]) {
+      expect(ClassroomLink.parse('链接', url), isNull, reason: url);
+    }
+  });
 
   test('appointment survives reopening and runs once when available', () async {
     final root = await Directory.systemTemp.createTemp('hfut-live-schedule-');

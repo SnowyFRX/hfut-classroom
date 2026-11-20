@@ -54,20 +54,7 @@ List<String> courseHelperQuestions(String input) {
 }
 
 String _formatProblem(Map<dynamic, dynamic> problem) {
-  String plain(Object? value) =>
-      html
-          .parseFragment(
-            value is String
-                ? value.replaceAll(
-                    RegExp(r'<br\s*/?>|</(?:p|div|li)>', caseSensitive: false),
-                    '\n',
-                  )
-                : '',
-          )
-          .text
-          ?.trim() ??
-      '';
-  final body = plain(problem['body']);
+  final body = classroomPlainText(problem['body']);
   if (body.isEmpty) return '';
   final choices = problem['options'];
   final type = switch (problem['problemType']) {
@@ -82,14 +69,31 @@ String _formatProblem(Map<dynamic, dynamic> problem) {
   final parts = [if (type.isNotEmpty) type, body];
   if (choices is List) {
     for (final choice in choices.whereType<Map>()) {
-      final value = plain(choice['value']);
+      final value = classroomPlainText(choice['value']);
       if (value.isEmpty) continue;
-      final key = plain(choice['key']);
+      final key = classroomPlainText(choice['key']);
       parts.add(key.isEmpty ? value : '$key. $value');
     }
   }
   return parts.join('\n');
 }
+
+String classroomPlainText(Object? value) {
+  if (value is! String || value.isEmpty) return '';
+  final fragment = html.parseFragment(
+    value.replaceAll(
+      RegExp(r'<br\s*/?>|</(?:p|div|li)>', caseSensitive: false),
+      '\n',
+    ),
+  );
+  for (final element in fragment.querySelectorAll('script, style')) {
+    element.remove();
+  }
+  return fragment.text?.trim() ?? '';
+}
+
+String classroomProblemText(Object? problem) =>
+    problem is Map ? _formatProblem(problem) : '';
 
 class ClassroomAnswer {
   static const endpoint =

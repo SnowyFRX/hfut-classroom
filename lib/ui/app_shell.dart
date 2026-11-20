@@ -6,9 +6,9 @@ import '../app_controller.dart';
 import '../models/appearance.dart';
 import '../services/platform_support.dart';
 import 'calendar_page.dart';
-import 'classroom_assistant.dart';
 import 'common.dart';
 import 'course_dialog.dart';
+import 'course_helper_page.dart';
 import 'jobs_page.dart';
 import 'library_page.dart';
 import 'login_dialog.dart';
@@ -19,19 +19,20 @@ import 'workspace_page.dart';
 
 const classroomTitle = '工大课堂直播姬';
 const classroomWindowTitle = bool.fromEnvironment('HFUT_ASSISTANT_PREVIEW')
-    ? '工大课堂直播姬 · 课堂助手预览'
+    ? '工大课堂直播姬 · 课程助手工作台预览'
     : classroomTitle;
 
 class AppShell extends StatelessWidget {
   final AppController app;
   const AppShell({super.key, required this.app});
-  static const names = ['课程日历', '播放工作台', '回放资料库', '下载与转写', '设置'];
+  static const names = ['课程日历', '播放工作台', '回放资料库', '下载与转写', '设置', '课程助手'];
   static const icons = [
     Icons.calendar_month_outlined,
     Icons.play_circle_outline,
     Icons.video_library_outlined,
     Icons.download_outlined,
     Icons.tune,
+    Icons.school_outlined,
   ];
   @override
   Widget build(BuildContext context) => CallbackShortcuts(
@@ -47,6 +48,7 @@ class AppShell extends StatelessWidget {
             LogicalKeyboardKey.digit3,
             LogicalKeyboardKey.digit4,
             LogicalKeyboardKey.digit5,
+            LogicalKeyboardKey.digit6,
           ][i],
           alt: true,
         ): () =>
@@ -286,10 +288,6 @@ class _MobileShell extends StatelessWidget {
                             ],
                           ),
                         ),
-                        ClassroomAssistantMenu(
-                          app: app,
-                          labeled: !phoneLayout(context),
-                        ),
                         IconButton(
                           tooltip:
                               Theme.of(context).brightness == Brightness.dark
@@ -417,7 +415,14 @@ class _MobileShell extends StatelessWidget {
                         for (var i = 0; i < AppShell.names.length; i++)
                           NavigationDestination(
                             icon: Icon(AppShell.icons[i], size: 22),
-                            label: const ['课程', '播放', '回放', '任务', '设置'][i],
+                            label: const [
+                              '课程',
+                              '播放',
+                              '回放',
+                              '任务',
+                              '设置',
+                              '助手',
+                            ][i],
                           ),
                       ],
                     ),
@@ -524,7 +529,6 @@ class _WindowHeader extends StatelessWidget {
                 style: TextStyle(fontSize: 11, color: p.mutedText),
               ),
             ),
-          ClassroomAssistantMenu(app: app, labeled: true),
           IconButton(
             tooltip: Theme.of(context).brightness == Brightness.dark
                 ? '切换亮色'
@@ -638,7 +642,8 @@ class _PageHost extends StatelessWidget {
         1 => WorkspacePage(app: app, onOpen: open),
         2 => LibraryPage(app: app, onOpen: open),
         3 => JobsPage(app: app),
-        _ => SettingsPage(app: app),
+        4 => SettingsPage(app: app),
+        _ => CourseHelperPage(app: app),
       },
     );
   }

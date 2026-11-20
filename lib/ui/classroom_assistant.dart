@@ -1,98 +1,39 @@
-import 'dart:io';
-
 import 'package:dio/dio.dart';
-import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_controller.dart';
 import '../services/classroom_answer.dart';
+import '../services/classroom_materials.dart';
 import '../services/qr_notifier.dart';
-import 'live_schedule_dialog.dart';
 import 'common.dart';
 
-class ClassroomAssistantMenu extends StatelessWidget {
-  final AppController app;
-  final bool labeled;
-  const ClassroomAssistantMenu({
-    super.key,
-    required this.app,
-    this.labeled = false,
-  });
+Future<void> showClassroomAnswer(
+  BuildContext context,
+  AppController app, {
+  String question = '',
+}) => showDialog<void>(
+  context: context,
+  builder: (_) => _AnswerDialog(app: app, question: question),
+);
 
-  @override
-  Widget build(BuildContext context) {
-    return PopupMenuButton<String>(
-      tooltip: '课堂助手',
-      icon: labeled ? null : const Icon(Icons.school_outlined, size: 21),
-      child: labeled
-          ? const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.school_outlined, size: 18),
-                  SizedBox(width: 6),
-                  Text('课堂助手'),
-                  Icon(Icons.arrow_drop_down, size: 18),
-                ],
-              ),
-            )
-          : null,
-      itemBuilder: (_) => [
-        const PopupMenuItem(value: 'scan', child: Text('直播 PPT 扫码')),
-        const PopupMenuItem(value: 'answer', child: Text('课堂答题')),
-        const PopupMenuItem(value: 'schedule', child: Text('定时播放列表')),
-        if (app.page == 1 && app.playback.tiles.isNotEmpty)
-          const PopupMenuItem(value: 'feishu', child: Text('检测并通知飞书')),
-      ],
-      onSelected: (action) {
-        switch (action) {
-          case 'schedule':
-            showLiveSchedule(context, app);
-          case 'scan':
-            showLivePptScanner(context, app);
-          case 'answer':
-            showDialog<void>(
-              context: context,
-              builder: (_) => _AnswerDialog(app: app),
-            );
-          case 'feishu':
-            guarded(context, () => app.qr.detect(force: true));
-        }
-      },
-    );
-  }
-}
-
-Future<void> showLivePptScanner(BuildContext context, AppController app) =>
-    showDialog<void>(
+Future<void> showLivePptScanner(BuildContext context, AppController app) async {
+  app.pptScanner.setVisible(true);
+  try {
+    await showDialog<void>(
       context: context,
       builder: (_) => _LiveCodeDialog(app: app),
     );
-
-class _LiveCodeDialog extends StatefulWidget {
-  final AppController app;
-  const _LiveCodeDialog({required this.app});
-
-  @override
-  State<_LiveCodeDialog> createState() => _LiveCodeDialogState();
+  } finally {
+    app.pptScanner.setVisible(false);
+  }
 }
 
-class _LiveCodeDialogState extends State<_LiveCodeDialog> {
-  PptScanner get scanner => widget.app.pptScanner;
-
-  @override
-  void initState() {
-    super.initState();
-    scanner.setVisible(true);
-  }
-
-  @override
-  void dispose() {
-    scanner.setVisible(false);
-    super.dispose();
-  }
+class _LiveCodeDialog extends StatelessWidget {
+  final AppController app;
+  const _LiveCodeDialog({required this.app});
+  PptScanner get scanner => app.pptScanner;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -113,11 +54,11 @@ class _LiveCodeDialogState extends State<_LiveCodeDialog> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               value: scanner.background,
-              onChanged: widget.app.setBackgroundScan,
+              onChanged: app.setBackgroundScan,
               title: const Text('后台识别'),
               subtitle: const Text('关闭此窗口后继续识别当前直播的 PPT 画面'),
             ),
-            if (!widget.app.playback.tiles.any(
+            if (!app.playback.tiles.any(
               (tile) => tile.source.live && tile.source.isPpt,
             ))
               const Padding(
@@ -157,14 +98,15 @@ class _LiveCodeDialogState extends State<_LiveCodeDialog> {
 
 class _AnswerDialog extends StatefulWidget {
   final AppController app;
-  const _AnswerDialog({required this.app});
+  final String question;
+  const _AnswerDialog({required this.app, required this.question});
 
   @override
   State<_AnswerDialog> createState() => _AnswerDialogState();
 }
 
 class _AnswerDialogState extends State<_AnswerDialog> {
-  final _input = TextEditingController();
+  late final _input = TextEditingController(text: widget.question);
   final _agent = ClassroomAnswer();
   CancelToken? _request;
   Uint8List? _png;
@@ -181,19 +123,9 @@ class _AnswerDialogState extends State<_AnswerDialog> {
       _error = '';
     });
     try {
-      final picked = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: const ['json'],
-        dialogTitle: '导入课程助手题目',
-      );
-      if (picked == null || !mounted) return;
-      final path = picked.files.single.path;
-      if (path == null) throw StateError('无法读取所选文件。');
-      final file = File(path);
-      if (await file.length() > 2 * 1024 * 1024) {
-        throw StateError('题目文件须小于 2 MB。');
-      }
-      final questions = courseHelperQuestions(await file.readAsString());
+      final json = await pickClassroomJson('导入课程助手题目');
+      if (json == null || !mounted) return;
+      final questions = await compute(courseHelperQuestions, json);
       if (questions.isEmpty) throw StateError('文件中没有找到可识别的文字题目。');
       if (!mounted) return;
       setState(() {
