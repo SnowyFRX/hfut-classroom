@@ -5,6 +5,7 @@ import '../app_controller.dart';
 import '../models/course.dart';
 import '../services/playback.dart';
 import 'common.dart';
+import 'classroom_assistant.dart';
 import 'phone_ui.dart';
 import 'workspace_page.dart'
     show VideoTile, ReplayGroupControls, LivePlaybackControls;
@@ -101,6 +102,12 @@ class _PhoneWorkspaceState extends State<PhoneWorkspace> {
           .toList();
       return CustomScrollView(
         slivers: [
+          SliverToBoxAdapter(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: ClassroomAssistantMenu(app: widget.app),
+            ),
+          ),
           const SliverToBoxAdapter(
             child: Padding(
               padding: EdgeInsets.symmetric(vertical: 24),
@@ -174,6 +181,7 @@ class _PhoneWorkspaceState extends State<PhoneWorkspace> {
                       split ? Icons.crop_landscape : Icons.splitscreen_outlined,
                     ),
                   ),
+                ClassroomAssistantMenu(app: widget.app),
                 IconButton(
                   tooltip: '播放设置',
                   onPressed: options,
@@ -207,6 +215,7 @@ class _PhoneWorkspaceState extends State<PhoneWorkspace> {
                             if (tiles[i] != focused)
                               IgnorePointer(
                                 child: Video(
+                                  key: ObjectKey(tiles[i].video),
                                   controller: tiles[i].video,
                                   controls: NoVideoControls,
                                   fit: BoxFit.cover,

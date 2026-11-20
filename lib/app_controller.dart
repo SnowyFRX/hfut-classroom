@@ -1,13 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'models/course.dart';
 import 'models/appearance.dart';
 import 'models/academic_course.dart';
 import 'models/settings.dart';
 import 'models/live_playback.dart';
 import 'services/hfut_api.dart';
+import 'services/live_schedule.dart';
 import 'services/job_queue.dart';
 import 'services/playback.dart';
 import 'services/qr_notifier.dart';
@@ -26,6 +27,11 @@ class AppController extends ChangeNotifier {
   late final PlaybackController playback;
   late final JobQueue jobs;
   late final QrNotifier qr;
+  late final PptScanner pptScanner;
+  late final LiveSchedule liveSchedule;
+  bool _scheduledScan = false;
+  DateTime? _lastCodeNotice;
+  int _playRequest = 0;
   late CourseVisibility courseVisibility;
   bool showHiddenCourses = false;
   bool demo;
@@ -67,11 +73,34 @@ class AppController extends ChangeNotifier {
       message = text;
       _notify();
     });
+    pptScanner = PptScanner(playback)..addListener(_onPptScan);
+    liveSchedule = LiveSchedule(storage, onStart: _startScheduledLive)
+      ..addListener(_onScheduleChanged);
     playback.addListener(_onPlaybackChanged);
     jobs.addListener(_onJobsChanged);
   }
   void _onPlaybackChanged() {
     if (page == 1) _notify();
+  }
+
+  void _onScheduleChanged() {
+    if (_scheduledScan && liveSchedule.active == null) {
+      _scheduledScan = false;
+      pptScanner.setBackground(false);
+    }
+    _notify();
+  }
+
+  void _onPptScan() {
+    if (!pptScanner.background || pptScanner.code == null) return;
+    final now = DateTime.now();
+    if (_lastCodeNotice case final last?
+        when now.difference(last) < const Duration(seconds: 30)) {
+      return;
+    }
+    _lastCodeNotice = now;
+    message = '后台识别到 PPT 二维码，可在课堂助手查看';
+    _notify();
   }
 
   void _onJobsChanged() {
@@ -94,6 +123,7 @@ class AppController extends ChangeNotifier {
     );
     await courseVisibility.load();
     await jobs.load();
+    await liveSchedule.load();
     if (_closed) return;
     if (demo) {
       courses = demoCourses();
@@ -115,6 +145,7 @@ class AppController extends ChangeNotifier {
     _notify();
     await restoreSession();
     if (connected && !_closed) await refresh();
+    unawaited(liveSchedule.check());
   }
 
   Future<void> restoreSession() {
@@ -515,8 +546,84 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> play(Course course, List<MediaSource> sources) async {
+    _playRequest++;
+    if (_scheduledScan) {
+      _scheduledScan = false;
+      pptScanner.setBackground(false);
+    }
     navigate(1);
     await playback.play(course, sources);
+  }
+
+  Future<bool> _startScheduledLive(ScheduledLive entry) async {
+    if (_closed ||
+        demo ||
+        !connected ||
+        (Platform.isAndroid && !WidgetsBinding.instance.framesEnabled)) {
+      return false;
+    }
+    final request = _playRequest;
+    bool busy() =>
+        playback.tiles.any((tile) => playback.course?.id != entry.course.id);
+    if (busy() || playback.replay.peers.isNotEmpty) return false;
+    if (!playback.tiles.any((tile) => tile.source.live)) {
+      final course =
+          courses.where((c) => c.id == entry.course.id).firstOrNull ??
+          entry.course;
+      if (course.status == 3) return false;
+      final detail = await this.detail(course, refresh: true);
+      if (_closed ||
+          !connected ||
+          !liveSchedule.contains(entry) ||
+          _playRequest != request ||
+          busy() ||
+          playback.replay.peers.isNotEmpty) {
+        return false;
+      }
+      final available = detail.streams;
+      if (available.isEmpty) return false;
+      final selected = available
+          .where((s) => entry.sourceIds.contains(s.id))
+          .toList();
+      final useDefaults = selected.isEmpty;
+      final ppt = available.where((s) => s.isPpt).firstOrNull;
+      final teacher = available
+          .where(
+            (s) =>
+                !s.isPpt &&
+                RegExp(
+                  r'教师|老师|teacher|pgm',
+                  caseSensitive: false,
+                ).hasMatch(s.name),
+          )
+          .firstOrNull;
+      if (entry.scan && ppt != null && !selected.contains(ppt)) {
+        selected.insert(0, ppt);
+      }
+      if (useDefaults) {
+        if (ppt != null && !selected.contains(ppt)) selected.add(ppt);
+        if (teacher != null) selected.add(teacher);
+        if (selected.isEmpty) selected.add(available.first);
+      }
+      await play(course, selected);
+    }
+    if (_closed ||
+        !connected ||
+        !liveSchedule.contains(entry) ||
+        playback.course?.id != entry.course.id ||
+        !playback.tiles.any((tile) => tile.source.live)) {
+      return false;
+    }
+    if (entry.scan && !pptScanner.background) {
+      _scheduledScan = true;
+      pptScanner.setBackground(true);
+    }
+    return true;
+  }
+
+  void setBackgroundScan(bool value) {
+    _scheduledScan = false;
+    pptScanner.setBackground(value);
   }
 
   Future<void> saveSettings(
@@ -560,6 +667,10 @@ class AppController extends ChangeNotifier {
 
   Future<void> logout() async {
     _generation++;
+    _playRequest++;
+    connected = false;
+    setBackgroundScan(false);
+    await liveSchedule.clear();
     await setAutomaticLogin(false);
     await playback.clear();
     await api.logout();
@@ -604,6 +715,9 @@ class AppController extends ChangeNotifier {
     _closed = true;
     _generation++;
     qr.close();
+    pptScanner.removeListener(_onPptScan);
+    pptScanner.close();
+    liveSchedule.close();
     playback.removeListener(_onPlaybackChanged);
     jobs.removeListener(_onJobsChanged);
     api.close();

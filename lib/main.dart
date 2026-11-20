@@ -200,10 +200,18 @@ Future<void> main(List<String> args) async {
     await windowManager.setPreventClose(true);
     windowManager.addListener(DesktopLifetime(controller));
   } else {
-    AppLifecycleListener(onDetach: () => unawaited(controller.shutdown()));
+    AppLifecycleListener(
+      onResume: () => unawaited(controller.liveSchedule.check()),
+      onDetach: () => unawaited(controller.shutdown()),
+    );
     var backgroundTasks = false;
-    controller.jobs.addListener(() {
-      final active = controller.jobs.jobs.any((job) => job.active);
+    void updateBackgroundTasks() {
+      final active =
+          controller.jobs.jobs.any((job) => job.active) ||
+          (controller.pptScanner.background &&
+              controller.playback.tiles.any(
+                (tile) => tile.source.live && tile.source.isPpt,
+              ));
       if (active == backgroundTasks) return;
       backgroundTasks = active;
       unawaited(
@@ -215,7 +223,11 @@ Future<void> main(List<String> args) async {
               controller.navigate(controller.page);
             }),
       );
-    });
+    }
+
+    controller.jobs.addListener(updateBackgroundTasks);
+    controller.pptScanner.addListener(updateBackgroundTasks);
+    controller.playback.addListener(updateBackgroundTasks);
   }
   runApp(ClassroomApp(controller: controller));
   unawaited(

@@ -6,6 +6,7 @@ import '../models/job.dart';
 import '../services/platform_support.dart';
 import 'common.dart';
 import 'course_visibility.dart';
+import 'live_schedule_dialog.dart';
 import 'phone_ui.dart';
 
 Future<void> startMediaJob(
@@ -403,6 +404,17 @@ class _CourseDialogState extends State<CourseDialog> {
                     ),
                   ),
                 ),
+                if (!replay &&
+                    !widget.app.demo &&
+                    course.start != null &&
+                    (course.end ?? course.start!.add(const Duration(hours: 2)))
+                        .isAfter(DateTime.now()))
+                  OutlinedButton.icon(
+                    onPressed: () =>
+                        scheduleCourse(context, widget.app, course, selected),
+                    icon: const Icon(Icons.schedule, size: 17),
+                    label: const Text('定时播放'),
+                  ),
                 if (AppPlatform.desktop)
                   OutlinedButton.icon(
                     onPressed: selected.isEmpty || starting

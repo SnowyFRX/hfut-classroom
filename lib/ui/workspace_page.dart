@@ -10,6 +10,7 @@ import '../services/playback.dart';
 import '../services/replay_peers.dart';
 import '../services/platform_support.dart';
 import 'common.dart';
+import 'classroom_assistant.dart';
 import 'course_visibility.dart';
 import 'phone_ui.dart';
 import 'phone_workspace.dart';
@@ -35,7 +36,12 @@ class WorkspacePage extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          policy,
+          Row(
+            children: [
+              Expanded(child: policy),
+              ClassroomAssistantMenu(app: app),
+            ],
+          ),
           SizedBox(height: 16),
           Panel(
             child: Row(
@@ -171,6 +177,7 @@ class WorkspacePage extends StatelessWidget {
                 tooltip: '关闭全部画面',
                 icon: Icon(Icons.close),
               ),
+              ClassroomAssistantMenu(app: app),
             ],
           ),
         ),
@@ -637,6 +644,7 @@ class VideoTile extends StatelessWidget {
               children: [
                 Positioned.fill(
                   child: Video(
+                    key: ObjectKey(tile.video),
                     controller: tile.video,
                     controls: tile.source.live
                         ? AdaptiveVideoControls
@@ -679,13 +687,21 @@ class VideoTile extends StatelessWidget {
                                 ),
                               const SizedBox(height: 12),
                               Text(
-                                tile.connecting ? '正在连接课堂…' : '等待课堂开播',
+                                tile.connecting
+                                    ? tile.hasPlayedLive
+                                          ? '正在重新连接…'
+                                          : '正在连接课堂…'
+                                    : tile.hasPlayedLive
+                                    ? '等待直播恢复'
+                                    : '等待课堂开播',
                                 style: const TextStyle(color: Colors.white),
                               ),
                               const SizedBox(height: 6),
                               Text(
                                 tile.connecting
-                                    ? '可以切换页面或关闭画面'
+                                    ? tile.connectionNote.isEmpty
+                                          ? '可以切换页面或关闭画面'
+                                          : tile.connectionNote
                                     : '尚未收到直播信号，${tile.connectionNote}',
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(

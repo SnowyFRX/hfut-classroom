@@ -12,23 +12,42 @@ import 'hfut_api.dart';
 import 'replay_sync.dart';
 import 'replay_peers.dart';
 import 'live_clock.dart';
+import 'live_health.dart';
 
 /// Android's video surface callback seeks to the current position after a
 /// resize. That is useful for paused recordings, but can strand a nonseekable
 /// RTMP feed at PTS zero (particularly one with no audio clock).
 class ClassroomMediaPlayer extends Player {
   final bool live;
+  void Function(bool)? onPlayingRequested;
   ClassroomMediaPlayer({required this.live, required super.configuration});
   @override
   Future<void> seek(Duration duration) =>
       live ? Future.value() : super.seek(duration);
+
+  @override
+  Future<void> play() => _setPlaying(true);
+
+  @override
+  Future<void> pause() => _setPlaying(false);
+
+  @override
+  Future<void> playOrPause() => _setPlaying(!state.playing);
+
+  Future<void> _setPlaying(bool playing) {
+    onPlayingRequested?.call(playing);
+    final action = playing ? super.play() : super.pause();
+    return live
+        ? action.timeout(const Duration(seconds: 3), onTimeout: () {})
+        : action;
+  }
 }
 
 class PlaybackTile {
   final MediaSource source;
-  final Player player;
-  final VideoController video;
-  final StreamSubscription<String> errors;
+  late ClassroomMediaPlayer player;
+  late VideoController video;
+  final bool independentWindow;
   String error = '';
   bool muted = true;
   bool? hasAudio;
@@ -38,6 +57,22 @@ class PlaybackTile {
   String connectionNote = '';
   bool connecting = false;
   bool waitingForLive = false;
+  bool get hasPlayedLive => _hasPlayedLive;
+  bool get liveFrameReady =>
+      _hasPlayedLive &&
+      _wantsPlayback &&
+      !connecting &&
+      !waitingForLive &&
+      !player.state.buffering &&
+      error.isEmpty &&
+      player.state.playing &&
+      _health.hasRecentProgress(_clock.elapsed, const Duration(seconds: 5));
+  bool _hasPlayedLive = false;
+  bool _wantsPlayback = true;
+  bool _liveEnded = false;
+  final _health = LiveHealth();
+  final _clock = Stopwatch()..start();
+  Timer? _healthTimer;
   Timer? _retryTimer;
   int _retryCount = 0;
   LivePlaybackStrategy strategy = LivePlaybackStrategy.lowLatency;
@@ -49,11 +84,11 @@ class PlaybackTile {
   bool _disposed = false;
   bool _androidSurfacePrepared = false;
   bool _sparseVideo = false;
+  Future<void>? _retiringPlayer;
+  bool _resetRequired = false;
   PlaybackTile._(
     this.source,
-    this.player,
-    this.video,
-    this.errors,
+    this.independentWindow,
     this.headers,
     this.notify,
   );
@@ -63,14 +98,36 @@ class PlaybackTile {
     Map<String, String> Function(String)? headers,
     bool independentWindow = false,
   }) {
-    final player = ClassroomMediaPlayer(
+    final tile = PlaybackTile._(
+      source,
+      independentWindow,
+      headers ?? (_) => {},
+      notify,
+    );
+    tile._createPlayer();
+    if (source.live) {
+      tile._healthTimer = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => tile._checkHealth(),
+      );
+    }
+    return tile;
+  }
+
+  void _createPlayer() {
+    final current = ClassroomMediaPlayer(
       live: source.live,
       configuration: PlayerConfiguration(
         title: source.name,
         protocolWhitelist: mediaProtocols,
       ),
     );
-    final video = VideoController(
+    player = current;
+    current.onPlayingRequested = (playing) {
+      _wantsPlayback = playing;
+      _health.reset(_clock.elapsed);
+    };
+    video = VideoController(
       player,
       configuration: VideoControllerConfiguration(
         // Multiple Windows engine threads can crash the bundled ANGLE renderer.
@@ -78,52 +135,72 @@ class PlaybackTile {
         enableHardwareAcceleration: !(Platform.isWindows && independentWindow),
       ),
     );
-    late PlaybackTile tile;
-    final errors = player.stream.error.listen((message) {
-      if (tile._disposed) return;
-      tile.error = message.replaceAll(
-        RegExp(r'(https?|rtmps?|rtsp)://\S+'),
-        '[媒体地址]',
-      );
-      final firstData = tile._firstData;
-      if (firstData != null && !firstData.isCompleted) firstData.complete();
-      notify();
-    });
-    tile = PlaybackTile._(
-      source,
-      player,
-      video,
-      errors,
-      headers ?? (_) => {},
-      notify,
+    _subscriptions.add(
+      current.stream.error.listen((message) {
+        if (_disposed || player != current) return;
+        error = message.replaceAll(
+          RegExp(r'(https?|rtmps?|rtsp)://\S+'),
+          '[媒体地址]',
+        );
+        final firstData = _firstData;
+        if (firstData != null && !firstData.isCompleted) firstData.complete();
+        notify();
+      }),
     );
-    tile._subscriptions.add(
-      player.stream.tracks.listen((tracks) {
-        if (tile._disposed) return;
+    if (source.live) {
+      _subscriptions.add(
+        current.stream.completed.listen((completed) {
+          if (!_disposed && player == current) _liveEnded = completed;
+        }),
+      );
+    }
+    _subscriptions.add(
+      current.stream.tracks.listen((tracks) {
+        if (_disposed || player != current) return;
         bool actual(String id) => id != 'auto' && id != 'no';
         if (!tracks.video.any((t) => actual(t.id)) &&
             !tracks.audio.any((t) => actual(t.id))) {
           return;
         }
-        final hasAudio = tracks.audio.any((t) => actual(t.id));
-        tile._sparseVideo = tracks.video.any(
+        final detectedAudio = tracks.audio.any((t) => actual(t.id));
+        _sparseVideo = tracks.video.any(
           (t) => actual(t.id) && t.fps != null && t.fps! > 0 && t.fps! <= 5,
         );
-        if (tile.hasAudio == hasAudio) return;
-        tile.hasAudio = hasAudio;
+        if (hasAudio == detectedAudio) return;
+        hasAudio = detectedAudio;
         // mpv's robust audio timing mode automatically uses the system clock
         // when no audio is present. Do not reinitialize timing during loading.
-        if (!tile._disposed) notify();
+        notify();
       }),
     );
-    return tile;
+  }
+
+  void _checkHealth() {
+    if (_disposed ||
+        connecting ||
+        waitingForLive ||
+        !_hasPlayedLive ||
+        activeUrl.isEmpty) {
+      return;
+    }
+    if (_health.stalled(
+      now: _clock.elapsed,
+      position: player.state.position,
+      requestedPlaying: _wantsPlayback,
+      terminal: _liveEnded || player.state.completed || error.isNotEmpty,
+      // Sparse PPT feeds and HLS segment boundaries can show the same frame
+      // for several seconds during otherwise healthy playback.
+      limit: Duration(seconds: isHls(activeUrl) || source.isPpt ? 20 : 12),
+    )) {
+      unawaited(open(recovering: true).catchError((Object _) {}));
+    }
   }
 
   Future<void> open({
     LivePlaybackStrategy? strategy,
     LiveTransport? transport,
+    bool recovering = false,
   }) {
-    _retryTimer?.cancel();
     final selectedStrategy = strategy ?? this.strategy;
     final selectedTransport = transport ?? this.transport;
     if (connecting &&
@@ -131,12 +208,16 @@ class PlaybackTile {
         selectedTransport == this.transport) {
       return _operation;
     }
+    _retryTimer?.cancel();
     final next = _operation.then((_) async {
+      _retryTimer?.cancel();
       try {
-        await _open(selectedStrategy, selectedTransport);
+        await _open(selectedStrategy, selectedTransport, recovering);
         if (!_disposed) {
           waitingForLive = false;
           _retryCount = 0;
+          if (source.live) _hasPlayedLive = true;
+          _health.reset(_clock.elapsed);
         }
       } catch (_) {
         if (!source.live ||
@@ -149,11 +230,16 @@ class PlaybackTile {
         }
         if (_disposed) return;
         waitingForLive = true;
-        error = '直播尚未开始或暂时无法连接，将自动重试。';
-        final seconds = (10 + _retryCount++ * 5).clamp(10, 30);
+        error = _hasPlayedLive ? '直播连接中断，将自动重试。' : '尚未收到直播信号，将自动重试。';
+        final seconds = _hasPlayedLive
+            ? (2 * (1 << _retryCount.clamp(0, 4))).clamp(2, 30)
+            : (10 + _retryCount * 5).clamp(10, 30);
+        _retryCount++;
         connectionNote = '$seconds 秒后自动重试';
         _retryTimer = Timer(Duration(seconds: seconds), () {
-          if (!_disposed) unawaited(open().catchError((Object _) {}));
+          if (!_disposed) {
+            unawaited(open(recovering: recovering).catchError((Object _) {}));
+          }
         });
         notify();
       }
@@ -165,6 +251,7 @@ class PlaybackTile {
   Future<void> _open(
     LivePlaybackStrategy selectedStrategy,
     LiveTransport selectedTransport,
+    bool recovering,
   ) async {
     if (_disposed) return;
     generation++;
@@ -172,7 +259,7 @@ class PlaybackTile {
     transport = selectedTransport;
     final urls = liveCandidates(source, strategy, transport);
     if (urls.isEmpty) {
-      await player.stop();
+      await _interrupt(player);
       activeUrl = '';
       error =
           '这路画面没有 ${transport == LiveTransport.rtmp ? 'RTMP' : 'HLS'} 地址，请选择自动回退。';
@@ -181,30 +268,34 @@ class PlaybackTile {
     }
     connecting = true;
     waitingForLive = false;
-    connectionNote = '';
+    connectionNote = recovering ? '直播停滞，正在重新连接' : '';
+    // After a failed live connection try the other protocol first. The forced
+    // RTMP/HLS modes still use only the selected protocol.
+    if (recovering &&
+        selectedTransport == LiveTransport.auto &&
+        urls.length > 1 &&
+        urls.remove(activeUrl)) {
+      urls.add(activeUrl);
+    }
     notify();
     try {
       for (final (index, url) in urls.indexed) {
         if (_disposed) return;
-        await player.stop().timeout(const Duration(seconds: 3));
+        if (source.live) {
+          if (!_resetRequired && !await _interrupt(player)) {
+            _resetRequired = true;
+          }
+          if (_disposed) return;
+          if (_resetRequired) await _replacePlayer();
+        } else {
+          await player.stop().timeout(const Duration(seconds: 3));
+        }
         if (_disposed) return;
         activeUrl = url;
         error = '';
         hasAudio = null;
+        _liveEnded = false;
         final native = player.platform;
-        if (source.live && native is NativePlayer) {
-          for (final option in strategy.nativeOptions(url).entries) {
-            await native.setProperty(
-              option.key,
-              option.key == 'vd-lavc-threads' && _sparseVideo
-                  ? '1'
-                  : option.value,
-            );
-          }
-        }
-        if (_disposed) return;
-        await player.setVolume(muted ? 0 : 100);
-        await player.setRate(1);
         var firstData = Completer<void>();
         _firstData = firstData;
         final dataSubscription = player.stream.position.listen((position) {
@@ -227,6 +318,8 @@ class PlaybackTile {
           }
         });
         try {
+          await _configure(url).timeout(const Duration(seconds: 4));
+          if (_disposed) return;
           final deadline = Stopwatch()..start();
           await player
               .open(Media(url, httpHeaders: headers(url)), play: source.live)
@@ -268,7 +361,9 @@ class PlaybackTile {
               if (_disposed) return;
               _androidSurfacePrepared = true;
               if (_sparseVideo && native is NativePlayer) {
-                await native.setProperty('vd-lavc-threads', '1');
+                await native
+                    .setProperty('vd-lavc-threads', '1')
+                    .timeout(const Duration(seconds: 2));
               }
               firstData = Completer<void>();
               _firstData = firstData;
@@ -279,13 +374,22 @@ class PlaybackTile {
               await firstData.future.timeout(const Duration(seconds: 8));
               if (error.isNotEmpty) throw StateError(error);
             }
+            if (!_wantsPlayback) {
+              await player.pause();
+            }
           }
-          if (index > 0) connectionNote = '已回退到 ${mediaProtocol(url)}';
+          if (recovering) {
+            connectionNote = '已重新连接 ${mediaProtocol(url)}';
+          } else if (index > 0) {
+            connectionNote = '已回退到 ${mediaProtocol(url)}';
+          }
           return;
-        } catch (_) {
+        } catch (failure) {
           if (_disposed) return;
           // Abort native demuxing without waiting behind the open() lock.
-          await _interrupt();
+          if (!await _interrupt(player) || failure is TimeoutException) {
+            _resetRequired = true;
+          }
           if (index == urls.length - 1) {
             error = source.live ? '无法连接直播，请检查网络或切换播放策略。' : '无法打开媒体，请检查文件或网络。';
             throw StateError(error);
@@ -305,31 +409,71 @@ class PlaybackTile {
     }
   }
 
+  Future<void> _configure(String url) async {
+    // Keep a reference to this engine: a timed-out operation can finish after
+    // the tile has already switched to a new engine.
+    final current = player;
+    final native = current.platform;
+    if (source.live && native is NativePlayer) {
+      for (final option in strategy.nativeOptions(url).entries) {
+        await native.setProperty(
+          option.key,
+          option.key == 'vd-lavc-threads' && _sparseVideo ? '1' : option.value,
+        );
+        if (_disposed || player != current) return;
+      }
+    }
+    await current.setVolume(muted ? 0 : 100);
+    await current.setRate(1);
+  }
+
+  Future<void> _replacePlayer() async {
+    if (_retiringPlayer != null) {
+      throw StateError('正在释放上一次连接');
+    }
+    final old = player;
+    for (final subscription in _subscriptions) {
+      await subscription.cancel();
+    }
+    _subscriptions.clear();
+    if (_disposed) return;
+    old.onPlayingRequested = null;
+    _retiringPlayer = old.dispose().catchError((Object _) {}).whenComplete(() {
+      _retiringPlayer = null;
+    });
+    _androidSurfacePrepared = false;
+    _resetRequired = false;
+    _createPlayer();
+    notify();
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
     _retryTimer?.cancel();
+    _healthTimer?.cancel();
     if (_firstData != null && !_firstData!.isCompleted) _firstData!.complete();
-    await _interrupt();
+    await _interrupt(player);
     // Keep the close button responsive even if a platform initialization stalls.
     await _release().timeout(const Duration(seconds: 3), onTimeout: () {});
   }
 
-  Future<void> _interrupt() async {
-    final native = player.platform;
+  Future<bool> _interrupt(Player current) async {
+    final native = current.platform;
     try {
       await (native is NativePlayer
               ? native.stop(synchronized: false)
-              : player.stop())
+              : current.stop())
           .timeout(const Duration(seconds: 2));
+      return true;
     } catch (_) {
-      /* An offline input or native startup may not respond. */
+      return false;
     }
   }
 
   Future<void> _release() async {
     await _operation;
-    await errors.cancel();
     for (final subscription in _subscriptions) {
       await subscription.cancel();
     }
@@ -386,7 +530,7 @@ class PlaybackController extends ChangeNotifier {
       _startLiveClock();
       for (final tile in tiles.where((t) => t.source.live && !t.connecting)) {
         try {
-          await tile.player.setRate(1);
+          await tile.player.setRate(1).timeout(const Duration(seconds: 2));
         } catch (_) {}
       }
       return;
@@ -424,7 +568,7 @@ class PlaybackController extends ChangeNotifier {
       );
       if ((tile.player.state.rate - rate).abs() > .001) {
         try {
-          await tile.player.setRate(rate);
+          await tile.player.setRate(rate).timeout(const Duration(seconds: 2));
         } catch (_) {
           /* Closing/reconnecting. */
         }
@@ -535,6 +679,7 @@ class PlaybackController extends ChangeNotifier {
     final session = _session;
     _liveTimer?.cancel();
     await _liveWork;
+    if (_closed || session != _session) return;
     final live = tiles.where((t) => t.source.live).toList();
     try {
       await Future.wait(
@@ -586,7 +731,9 @@ class PlaybackController extends ChangeNotifier {
     final enabled = chosen.muted;
     for (final tile in tiles) {
       tile.muted = tile != chosen || !enabled;
-      await tile.player.setVolume(tile.muted ? 0 : 100);
+      await tile.player
+          .setVolume(tile.muted ? 0 : 100)
+          .timeout(const Duration(seconds: 2), onTimeout: () {});
     }
     _notify();
   }

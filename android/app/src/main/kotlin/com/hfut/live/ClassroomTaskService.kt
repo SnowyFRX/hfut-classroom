@@ -15,11 +15,11 @@ class ClassroomTaskService : Service() {
     override fun onCreate() {
         super.onCreate()
         val manager = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel("classroom_tasks", "课堂下载与转写", NotificationManager.IMPORTANCE_LOW))
+        if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel("classroom_tasks", "课堂后台任务", NotificationManager.IMPORTANCE_LOW))
         val launch = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "classroom_tasks") else Notification.Builder(this)
         startForeground(710, builder.setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("工大课堂直播姬").setContentText("正在处理课堂下载或转写，点击查看进度")
+            .setContentTitle("工大课堂直播姬").setContentText("课堂后台任务运行中，点击查看")
             .setContentIntent(launch).setOngoing(true).build())
         lock = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HFUTClassroom:Tasks").apply { acquire(3 * 60 * 60 * 1000L) }
     }
