@@ -154,6 +154,39 @@ void main() {
     }
   });
 
+  test(
+    'embedded course portal preserves platform login and stays on HTTPS',
+    () {
+      bool allows(CoursePlatform platform, String url, {bool main = true}) =>
+          platform.allowsPortalNavigation(Uri.parse(url), mainFrame: main);
+      expect(
+        allows(CoursePlatform.chaoxing, 'https://passport2.chaoxing.com/login'),
+        isTrue,
+      );
+      expect(
+        allows(
+          CoursePlatform.rain,
+          'https://open.weixin.qq.com/connect/qrconnect',
+        ),
+        isTrue,
+      );
+      expect(
+        allows(CoursePlatform.chaoxing, 'https://cas.hfut.edu.cn/cas/login'),
+        isTrue,
+      );
+      expect(
+        allows(CoursePlatform.rain, 'https://open.weixin.qq.com.example.org/'),
+        isFalse,
+      );
+      expect(allows(CoursePlatform.rain, 'weixin://scan'), isFalse);
+      expect(allows(CoursePlatform.rain, 'http://www.yuketang.cn/'), isFalse);
+      expect(
+        allows(CoursePlatform.rain, 'file:///config', main: false),
+        isFalse,
+      );
+    },
+  );
+
   test('appointment survives reopening and runs once when available', () async {
     final root = await Directory.systemTemp.createTemp('hfut-live-schedule-');
     addTearDown(() => root.delete(recursive: true));

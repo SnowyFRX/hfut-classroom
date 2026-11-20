@@ -55,7 +55,7 @@ Architecture: amd64
 Maintainer: HFUT Classroom contributors
 Section: education
 Priority: optional
-Depends: libgtk-3-0t64, libmpv2, libsecret-tools, ffmpeg, xdg-utils, gnome-keyring | kwallet6
+Depends: libgtk-3-0t64, libwebkit2gtk-4.1-0, libmpv2, libsecret-tools, ffmpeg, xdg-utils, gnome-keyring | kwallet6
 Recommends: fonts-noto-cjk
 Description: HFUT classroom calendar, live video, recordings and transcripts
  Flutter desktop application with an independent agent CLI.

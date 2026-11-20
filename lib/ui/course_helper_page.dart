@@ -1,10 +1,10 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../app_controller.dart';
 import '../services/classroom_materials.dart';
 import 'classroom_assistant.dart';
+import 'classroom_portal.dart';
 import 'common.dart';
 import 'live_schedule_dialog.dart';
 
@@ -42,13 +42,6 @@ class CourseHelperPage extends StatelessWidget {
   );
 }
 
-Future<void> _openPlatform(BuildContext context, Uri url) =>
-    guarded(context, () async {
-      if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
-        throw StateError('无法打开浏览器，请检查系统默认浏览器。');
-      }
-    });
-
 class _PlatformCourses extends StatefulWidget {
   final AppController app;
   const _PlatformCourses({required this.app});
@@ -61,6 +54,9 @@ class _PlatformCoursesState extends State<_PlatformCourses> {
   static const _linksFile = 'classroom_links.json';
   final _links = <ClassroomLink>[];
   bool _saving = false;
+  ClassroomLink? _portal;
+
+  void _openPlatform(ClassroomLink entry) => setState(() => _portal = entry);
 
   @override
   void initState() {
@@ -127,7 +123,19 @@ class _PlatformCoursesState extends State<_PlatformCourses> {
   }
 
   @override
-  Widget build(BuildContext context) => ListView(
+  Widget build(BuildContext context) {
+    final portal = _portal;
+    if (portal != null && TickerMode.of(context)) {
+      return ClassroomPortal(
+        entry: portal,
+        storage: widget.app.storage,
+        onClose: () => setState(() => _portal = null),
+      );
+    }
+    return _buildLinks(context);
+  }
+
+  Widget _buildLinks(BuildContext context) => ListView(
     key: const PageStorageKey('classroom-platforms'),
     children: [
       Panel(
@@ -136,7 +144,7 @@ class _PlatformCoursesState extends State<_PlatformCourses> {
           children: [
             Text('账号与课程', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
-            const Text('在官方网页登录和切换账号，课堂活动按教师发布内容显示。部分活动需在官方手机端完成。'),
+            const Text('在客户端内登录和切换账号，课堂活动按平台发布的内容显示。'),
             const SizedBox(height: 12),
             for (final platform in CoursePlatform.values)
               ListTile(
@@ -152,8 +160,14 @@ class _PlatformCoursesState extends State<_PlatformCourses> {
                       ? '签到、选人、讨论、评分、投票、问卷、练习、作业与群聊'
                       : '课程、教学日志、课件、签到与课堂练习',
                 ),
-                trailing: const Icon(Icons.open_in_new, size: 18),
-                onTap: () => _openPlatform(context, Uri.parse(platform.home)),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _openPlatform(
+                  ClassroomLink(
+                    platform,
+                    platform.label,
+                    Uri.parse(platform.home),
+                  ),
+                ),
               ),
           ],
         ),
@@ -175,7 +189,7 @@ class _PlatformCoursesState extends State<_PlatformCourses> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: Text(link.platform.label),
-                onTap: () => _openPlatform(context, link.url),
+                onTap: () => _openPlatform(link),
                 trailing: PopupMenuButton<bool>(
                   tooltip: '管理链接',
                   enabled: !_saving,

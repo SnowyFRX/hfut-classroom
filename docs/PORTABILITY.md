@@ -10,6 +10,7 @@
 | 日历、回放筛选、亮暗主题、自定义背景 | 手机独立日程与聚焦播放布局，平板保留大屏课表；底部导航 | 桌面布局 |
 | RTMP/HLS、分屏、回放同步、低延时策略 | 应用内分屏及全屏 | 内部分屏及独立窗口 |
 | 视频/音频导出、转写、指定帧处理 | 内置 JNI 媒体库；系统文件选择器导出 | FFmpeg/FFprobe；支持 Agent CLI |
+| 课程助手内嵌学习通和雨课堂 | Android 系统 WebView | WebKitGTK 4.1 |
 | 安全凭据 | Android Keystore + AES-GCM | Secret Service 桌面密钥环 |
 | 原 Windows 注册表账号迁移 | 不提供 | 不提供 |
 
@@ -31,7 +32,7 @@ hfut capabilities --json
 使用 `.tar.gz` 时先安装运行依赖，再解压运行 `./start.sh`；`./start.sh --demo` 使用示例课程。Agent 使用同目录 `./hfut` 或 `./hfut_cli`。
 
 ```bash
-sudo apt install libgtk-3-0t64 libmpv2 libsecret-tools gnome-keyring ffmpeg xdg-utils fonts-noto-cjk
+sudo apt install libgtk-3-0t64 libwebkit2gtk-4.1-0 libmpv2 libsecret-tools gnome-keyring ffmpeg xdg-utils fonts-noto-cjk
 tar -xzf HFUTClassroom-1.0.1-Linux-x64.tar.gz
 cd HFUTClassroom-1.0.1-Linux-x64
 ./start.sh
@@ -52,7 +53,7 @@ bash tools/build-android.sh
 HFUT_ANDROID_PLATFORMS=android-arm64,android-arm,android-x64 bash tools/build-android.sh
 
 # Linux 开发依赖（运行依赖另见上文）：
-sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev libmpv-dev
+sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libmpv-dev
 bash tools/build-linux.sh
 ```
 

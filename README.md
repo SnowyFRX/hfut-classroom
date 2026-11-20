@@ -4,6 +4,8 @@
 
 Android 使用底部导航和内部分屏，Linux 保留桌面独立窗口并支持 Agent CLI。安装、运行库、分包构建和验证范围见 [Android 与 Linux 说明](docs/PORTABILITY.md)。
 
+「课程助手 → 平台课程」在客户端内打开学习通和雨课堂，账号登录和实时活动由平台处理。Windows 的内嵌页面使用 Microsoft Edge WebView2 运行库。
+
 ## 功能
 
 - 周历、月历与日程视图，包含历史课堂、录像和未来安排，支持课程及关键词筛选。

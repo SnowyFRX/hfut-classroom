@@ -19,7 +19,7 @@ import 'workspace_page.dart';
 
 const classroomTitle = '工大课堂直播姬';
 const classroomWindowTitle = bool.fromEnvironment('HFUT_ASSISTANT_PREVIEW')
-    ? '工大课堂直播姬 · 课程助手工作台预览'
+    ? '工大课堂直播姬 · 内嵌课程预览'
     : classroomTitle;
 
 class AppShell extends StatelessWidget {

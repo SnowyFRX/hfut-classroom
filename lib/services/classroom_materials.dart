@@ -19,6 +19,17 @@ enum CoursePlatform {
       url.port == 443 &&
       url.userInfo.isEmpty &&
       (url.host == domain || url.host.endsWith('.$domain'));
+
+  bool allowsPortalNavigation(Uri url, {required bool mainFrame}) {
+    if (url.toString() == 'about:blank') return true;
+    if (url.scheme != 'https' || url.port != 443 || url.userInfo.isNotEmpty) {
+      return false;
+    }
+    if (!mainFrame) return url.host.isNotEmpty;
+    return owns(url) ||
+        url.host == 'cas.hfut.edu.cn' ||
+        (this == rain && url.host == 'open.weixin.qq.com');
+  }
 }
 
 class ClassroomLink {
