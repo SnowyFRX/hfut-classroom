@@ -684,11 +684,45 @@ class AppController extends ChangeNotifier {
         coreBinaryPath: settings.easytierCorePath,
         cliBinaryPath: settings.easytierCliPath,
       );
-      return await clientP2pTunnel.waitUntilLocalPortReady(
+      if (!await clientP2pTunnel.waitUntilLocalPortReady(
         settings.p2pLocalPort,
-      );
+      )) {
+        return false;
+      }
+      // 本地端口先于 P2P 路由就绪；等中继 /healthz 经隧道返回后再恢复登录
+      return await waitForRelayHealth(settings.p2pLocalPort);
     } catch (_) {
       return false;
+    }
+  }
+
+  /// 轮询经 EasyTier 本地转发端口访问的中继 `/healthz`，直到成功或超时
+  static Future<bool> waitForRelayHealth(
+    int port, {
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 3);
+    try {
+      while (DateTime.now().isBefore(deadline)) {
+        try {
+          final request = await client
+              .getUrl(Uri.parse('http://127.0.0.1:$port/healthz'))
+              .timeout(const Duration(seconds: 4));
+          final response = await request.close().timeout(
+            const Duration(seconds: 4),
+          );
+          await response.drain<void>();
+          if (response.statusCode == 200) return true;
+        } catch (_) {
+          // 路由尚未建立或连接被重置，稍后重试
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      return false;
+    } finally {
+      client.close(force: true);
     }
   }
 

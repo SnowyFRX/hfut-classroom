@@ -13,6 +13,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'widget_test.dart' show MemoryStorage;
 
+/// 绕过 TestWidgetsFlutterBinding 的 HTTP 拦截，使用真实 HttpClient
+class _RealHttp extends HttpOverrides {}
+
 Course _course(
   String id,
   DateTime start, {
@@ -248,6 +251,44 @@ void main() {
       expect(
         run.steps.skip(1).map((s) => s.state),
         everyElement(SetupStepState.skipped),
+      );
+    });
+  });
+
+  group('P2P 中继健康等待', () {
+    test('健康检查先失败后成功时返回 true', () async {
+      var hits = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) {
+        hits++;
+        request.response
+          ..statusCode = hits < 3 ? 503 : 200
+          ..close();
+      });
+      addTearDown(() => server.close(force: true));
+      expect(
+        await HttpOverrides.runWithHttpOverrides(
+          () => AppController.waitForRelayHealth(server.port),
+          _RealHttp(),
+        ),
+        isTrue,
+      );
+      expect(hits, 3);
+    });
+
+    test('端口一直不可用时超时返回 false', () async {
+      final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final port = probe.port;
+      await probe.close();
+      expect(
+        await HttpOverrides.runWithHttpOverrides(
+          () => AppController.waitForRelayHealth(
+            port,
+            timeout: const Duration(seconds: 2),
+          ),
+          _RealHttp(),
+        ),
+        isFalse,
       );
     });
   });
