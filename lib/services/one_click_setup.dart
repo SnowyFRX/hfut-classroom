@@ -42,6 +42,36 @@ const hfutCampusPresets = <CampusPreset>[
   ),
 ];
 
+/// 学校课表时间均为北京时间（UTC+8），与设备时区无关
+const campusUtcOffset = Duration(hours: 8);
+
+/// 当前的北京时间墙钟（不带时区的本地 DateTime，可直接与课表时间比较）
+DateTime campusNow() {
+  final t = DateTime.now().toUtc().add(campusUtcOffset);
+  return DateTime(
+    t.year,
+    t.month,
+    t.day,
+    t.hour,
+    t.minute,
+    t.second,
+    t.millisecond,
+  );
+}
+
+/// 把课表墙钟时间（北京时间）换算为 UTC，避免设备时区不是 UTC+8 时预约错位
+DateTime campusToUtc(DateTime wall) => wall.isUtc
+    ? wall
+    : DateTime.utc(
+        wall.year,
+        wall.month,
+        wall.day,
+        wall.hour,
+        wall.minute,
+        wall.second,
+        wall.millisecond,
+      ).subtract(campusUtcOffset);
+
 /// 一次「上课扫直播 PPT 二维码」预约计划
 class ScanBookingPlan {
   final Course course;
@@ -131,12 +161,15 @@ class OneClickSetupRun extends ChangeNotifier {
   bool finished = false;
 
   OneClickSetupRun(this.app, this.options, {DateTime Function()? clock})
-    : clock = clock ?? DateTime.now {
+    : clock = clock ?? campusNow {
     final remote = options.target == SetupTarget.remote;
     steps = [
       SetupStep('target', remote ? '切换到中继端并停用本机引擎' : '切换到本机并停用中继端引擎'),
       if (options.autoSign) ...[
-        SetupStep('accounts', remote ? '同步已登录账号与双槽 Cookie 到中继' : '同步已登录账号与双槽 Cookie'),
+        SetupStep(
+          'accounts',
+          remote ? '同步已登录账号与双槽 Cookie 到中继' : '同步已登录账号与双槽 Cookie',
+        ),
         SetupStep('engine', '开启全天候自动签到（学习通 + 雨课堂）'),
       ],
       if (options.scanBooking)
@@ -311,9 +344,7 @@ class OneClickSetupRun extends ChangeNotifier {
     }
     if (remote) return _bookRemote(step, plans);
     var added = 0, kept = 0;
-    final existing = {
-      for (final e in app.liveSchedule.entries) e.course.id: e,
-    };
+    final existing = {for (final e in app.liveSchedule.entries) e.course.id: e};
     for (final plan in plans) {
       final old = existing[plan.course.id];
       if (old != null && old.scan) {
@@ -361,7 +392,8 @@ class OneClickSetupRun extends ChangeNotifier {
       final now = clock();
       final startAt = plan.at.isAfter(now) ? plan.at : now;
       final duration = plan.until.difference(startAt).inSeconds + 300;
-      final requestId = 'setup-${List.generate(12, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
+      final requestId =
+          'setup-${List.generate(12, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
       await app.api.relayRequest(
         '/v1/jobs',
         method: 'POST',
@@ -371,7 +403,7 @@ class OneClickSetupRun extends ChangeNotifier {
           'courseId': plan.course.id,
           'sourceId': ppt.id,
           if (plan.at.isAfter(now))
-            'notBefore': plan.at.toUtc().toIso8601String(),
+            'notBefore': campusToUtc(plan.at).toIso8601String(),
           'intervalSec': 10,
           'durationSec': duration.clamp(30, 14400),
           'autoSign': true,
@@ -474,7 +506,9 @@ class OneClickSetupRun extends ChangeNotifier {
       if (item['skipped'] == true) {
         parts.add('$label 正在后台巡检');
       } else {
-        parts.add('$label 扫描 ${item['scanned'] ?? 0} 项、处理 ${item['handled'] ?? 0} 个签到');
+        parts.add(
+          '$label 扫描 ${item['scanned'] ?? 0} 项、处理 ${item['handled'] ?? 0} 个签到',
+        );
       }
     }
     return parts.isEmpty ? '巡检完成' : '巡检完成：${parts.join('；')}';

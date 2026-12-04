@@ -292,4 +292,17 @@ void main() {
       );
     });
   });
+
+  test('课表墙钟时间按北京时间换算 UTC，与设备时区无关', () {
+    expect(
+      campusToUtc(DateTime(2026, 12, 4, 15, 48)),
+      DateTime.utc(2026, 12, 4, 7, 48),
+    );
+    final utc = DateTime.utc(2026, 12, 4, 7, 48);
+    expect(campusToUtc(utc), utc);
+    final now = campusNow();
+    final expected = DateTime.now().toUtc().add(campusUtcOffset);
+    expect(now.isUtc, isFalse);
+    expect(now.hour, expected.hour);
+  });
 }
