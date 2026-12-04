@@ -5,6 +5,7 @@ import 'package:window_manager/window_manager.dart';
 import '../app_controller.dart';
 import '../models/appearance.dart';
 import '../services/platform_support.dart';
+import 'agent_workspace_page.dart';
 import 'calendar_page.dart';
 import 'common.dart';
 import 'course_dialog.dart';
@@ -14,6 +15,7 @@ import 'library_page.dart';
 import 'login_dialog.dart';
 import 'page_transition.dart';
 import 'phone_ui.dart';
+import 'relay_dialogs.dart';
 import 'settings_page.dart';
 import 'workspace_page.dart';
 
@@ -25,7 +27,7 @@ const classroomWindowTitle = bool.fromEnvironment('HFUT_ASSISTANT_PREVIEW')
 class AppShell extends StatelessWidget {
   final AppController app;
   const AppShell({super.key, required this.app});
-  static const names = ['课程日历', '播放工作台', '回放资料库', '下载与转写', '设置', '课程助手'];
+  static const names = ['课程日历', '播放工作台', '回放资料库', '下载与转写', '设置', '课程助手', '智能体'];
   static const icons = [
     Icons.calendar_month_outlined,
     Icons.play_circle_outline,
@@ -33,6 +35,7 @@ class AppShell extends StatelessWidget {
     Icons.download_outlined,
     Icons.tune,
     Icons.school_outlined,
+    Icons.smart_toy_outlined,
   ];
   @override
   Widget build(BuildContext context) => CallbackShortcuts(
@@ -49,6 +52,7 @@ class AppShell extends StatelessWidget {
             LogicalKeyboardKey.digit4,
             LogicalKeyboardKey.digit5,
             LogicalKeyboardKey.digit6,
+            LogicalKeyboardKey.digit7,
           ][i],
           alt: true,
         ): () =>
@@ -87,79 +91,85 @@ class AppShell extends StatelessWidget {
                                 ),
                               ),
                             ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                const SizedBox(height: 12),
-                                ...List.generate(
-                                  names.length,
-                                  (i) => Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 3,
-                                    ),
-                                    child: Tooltip(
-                                      message: '${names[i]} · Alt+${i + 1}',
-                                      child: Material(
-                                        color: app.page == i
-                                            ? p.accent.withValues(alpha: .18)
-                                            : Colors.transparent,
-                                        borderRadius: BorderRadius.circular(5),
-                                        child: InkWell(
+                            child: SingleChildScrollView(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  const SizedBox(height: 12),
+                                  ...List.generate(
+                                    names.length,
+                                    (i) => Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      child: Tooltip(
+                                        message: '${names[i]} · Alt+${i + 1}',
+                                        child: Material(
+                                          color: app.page == i
+                                              ? p.accent.withValues(alpha: .18)
+                                              : Colors.transparent,
                                           borderRadius: BorderRadius.circular(
                                             5,
                                           ),
-                                          onTap: () => app.navigate(i),
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 12,
-                                              vertical: 12,
+                                          child: InkWell(
+                                            borderRadius: BorderRadius.circular(
+                                              5,
                                             ),
-                                            child: Row(
-                                              children: [
-                                                Icon(
-                                                  icons[i],
-                                                  size: 20,
-                                                  color: app.page == i
-                                                      ? p.accent
-                                                      : p.mutedText,
-                                                ),
-                                                const SizedBox(width: 10),
-                                                Expanded(
-                                                  child: Text(
-                                                    names[i],
-                                                    style: TextStyle(
-                                                      fontSize: 13,
-                                                      fontWeight: app.page == i
-                                                          ? FontWeight.w600
-                                                          : FontWeight.normal,
+                                            onTap: () => app.navigate(i),
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 12,
+                                                    vertical: 12,
+                                                  ),
+                                              child: Row(
+                                                children: [
+                                                  Icon(
+                                                    icons[i],
+                                                    size: 20,
+                                                    color: app.page == i
+                                                        ? p.accent
+                                                        : p.mutedText,
+                                                  ),
+                                                  const SizedBox(width: 10),
+                                                  Expanded(
+                                                    child: Text(
+                                                      names[i],
+                                                      style: TextStyle(
+                                                        fontSize: 13,
+                                                        fontWeight:
+                                                            app.page == i
+                                                            ? FontWeight.w600
+                                                            : FontWeight.normal,
+                                                      ),
                                                     ),
                                                   ),
-                                                ),
-                                                if (i == 3)
-                                                  ListenableBuilder(
-                                                    listenable: app.jobs,
-                                                    builder: (_, __) =>
-                                                        app.jobs.jobs.any(
-                                                          (j) => j.active,
-                                                        )
-                                                        ? Icon(
-                                                            Icons.circle,
-                                                            size: 5,
-                                                            color: p.accent,
+                                                  if (i == 3)
+                                                    ListenableBuilder(
+                                                      listenable: app.jobs,
+                                                      builder: (_, __) =>
+                                                          app.jobs.jobs.any(
+                                                            (j) => j.active,
                                                           )
-                                                        : const SizedBox.shrink(),
-                                                  ),
-                                              ],
+                                                          ? Icon(
+                                                              Icons.circle,
+                                                              size: 5,
+                                                              color: p.accent,
+                                                            )
+                                                          : const SizedBox.shrink(),
+                                                    ),
+                                                ],
+                                              ),
                                             ),
                                           ),
                                         ),
                                       ),
                                     ),
                                   ),
-                                ),
-                                const Spacer(),
-                              ],
+                                  const SizedBox(height: 12),
+                                ],
+                              ),
                             ),
                           ),
                           Expanded(
@@ -409,26 +419,80 @@ class _MobileShell extends StatelessWidget {
                       backgroundColor: p.panel,
                       surfaceTintColor: Colors.transparent,
                       indicatorColor: p.accent.withValues(alpha: .16),
-                      selectedIndex: app.page,
-                      onDestinationSelected: app.navigate,
-                      destinations: [
-                        for (var i = 0; i < AppShell.names.length; i++)
-                          NavigationDestination(
-                            icon: Icon(AppShell.icons[i], size: 22),
-                            label: const [
-                              '课程',
-                              '播放',
-                              '回放',
-                              '任务',
-                              '设置',
-                              '助手',
-                            ][i],
-                          ),
+                      selectedIndex: switch (app.page) {
+                        0 => 0,
+                        1 => 1,
+                        5 => 2,
+                        6 => 3,
+                        _ => 4,
+                      },
+                      onDestinationSelected: (idx) {
+                        switch (idx) {
+                          case 0:
+                            app.navigate(0);
+                            break;
+                          case 1:
+                            app.navigate(1);
+                            break;
+                          case 2:
+                            app.navigate(5);
+                            break;
+                          case 3:
+                            app.navigate(6);
+                            break;
+                          case 4:
+                            _showMoreSheet(context, app);
+                            break;
+                        }
+                      },
+                      destinations: const [
+                        NavigationDestination(
+                          icon: Icon(Icons.calendar_month_outlined, size: 22),
+                          label: '课程',
+                        ),
+                        NavigationDestination(
+                          icon: Icon(Icons.play_circle_outline, size: 22),
+                          label: '播放',
+                        ),
+                        NavigationDestination(
+                          icon: Icon(Icons.school_outlined, size: 22),
+                          label: '助手',
+                        ),
+                        NavigationDestination(
+                          icon: Icon(Icons.smart_toy_outlined, size: 22),
+                          label: '智能体',
+                        ),
+                        NavigationDestination(
+                          icon: Icon(Icons.more_horiz, size: 22),
+                          label: '更多',
+                        ),
                       ],
                     ),
                 ],
               ),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+  void _showMoreSheet(BuildContext context, AppController app) {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final idx in const [2, 3, 4])
+              ListTile(
+                leading: Icon(AppShell.icons[idx]),
+                title: Text(AppShell.names[idx]),
+                selected: app.page == idx,
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  app.navigate(idx);
+                },
+              ),
           ],
         ),
       ),
@@ -643,7 +707,8 @@ class _PageHost extends StatelessWidget {
         2 => LibraryPage(app: app, onOpen: open),
         3 => JobsPage(app: app),
         4 => SettingsPage(app: app),
-        _ => CourseHelperPage(app: app),
+        5 => CourseHelperPage(app: app),
+        _ => AgentWorkspacePage(app: app),
       },
     );
   }
@@ -664,10 +729,10 @@ class _StatusBar extends StatelessWidget {
         ? '已登录'
         : '未登录';
     final network = app.settings.usingRelay
-        ? 'Linux 中继'
+        ? '中继代理'
         : app.settings.external
-        ? '外网代理'
-        : '校园网 / VPN';
+        ? '外网映射'
+        : '直连';
     final courses = app.page == 0 ? app.filteredCourses : null;
     final pending = courses?.where((c) => c.start == null).length ?? 0;
     return Container(
@@ -687,7 +752,9 @@ class _StatusBar extends StatelessWidget {
         child: Row(
           children: [
             Tooltip(
-              message: '$connection · $network',
+              message: app.settings.usingRelay
+                  ? '$connection · $network（点击打开中继控制面板）'
+                  : '$connection · $network',
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -698,8 +765,37 @@ class _StatusBar extends StatelessWidget {
                   ),
                   const SizedBox(width: 6),
                   Text(connection),
-                  const SizedBox(width: 10),
-                  Text(network),
+                  const SizedBox(width: 8),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(4),
+                    onTap: app.settings.usingRelay
+                        ? () => showRelayJobs(context, app)
+                        : null,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: app.settings.usingRelay
+                            ? p.accent.withValues(alpha: .12)
+                            : p.lineColor.withValues(alpha: .35),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        network,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: app.settings.usingRelay
+                              ? p.accent
+                              : p.mutedText,
+                          fontWeight: app.settings.usingRelay
+                              ? FontWeight.w600
+                              : FontWeight.normal,
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),

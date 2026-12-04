@@ -1,0 +1,23 @@
+# 公网引导与加密中转节点配置（EasyTier v2.6.4+, --no-tun 免虚拟网卡）
+# 权限建议：chmod 600 /etc/easytier/hfut.toml
+# 启动命令：/opt/easytier/easytier-core -c /etc/easytier/hfut.toml -r 15880
+
+hostname = "public-relay"
+instance_name = "hfut-public"
+dhcp = false
+ipv4 = "10.144.144.1"
+listeners = [
+  "tcp://0.0.0.0:11010",
+  "udp://0.0.0.0:11010",
+  "ws://127.0.0.1:11011",
+]
+
+[network_identity]
+network_name = "hfut-classroom-p2p"
+# 请使用高熵随机密钥替换，例如：openssl rand -hex 32
+network_secret = "CHANGE_ME_EASYTIER_NETWORK_SECRET"
+
+[flags]
+no_tun = true
+# 仅允许该网络通过此节点中转，防止公网节点被滥用
+relay_network_whitelist = "hfut-classroom-p2p"

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
 import '../models/course.dart';
 import '../models/job.dart';
@@ -24,13 +25,18 @@ class JobQueue extends ChangeNotifier {
   Future<void>? _shutdown;
   String persistenceError = '';
   Future<void> _saved = Future.value();
+  Timer? _scheduleTimer;
+  int _seq = 0;
   JobQueue(this.storage, this.api, this.settings);
   Future<void> load() => _loading ??= _load();
   Future<void> _load() async {
     jobs.addAll(
       await history.load(downloadDirectory: settings.downloadDirectory),
     );
-    if (!_closing) notifyListeners();
+    if (!_closing) {
+      notifyListeners();
+      _pump();
+    }
   }
 
   Future<void> _persist() {
@@ -51,16 +57,24 @@ class JobQueue extends ChangeNotifier {
     required String course,
     required MediaSource source,
     required JobKind kind,
+    DateTime? notBefore,
   }) {
     if (_closing) throw StateError('应用正在关闭');
     if (!history.loaded) throw StateError('任务记录正在恢复，请稍后再试。');
     if (source.live) throw const ApiToolException('直播流不作为回放下载，请选择已发布的录像。');
+    final now = DateTime.now();
+    final scheduledAt =
+        notBefore != null && notBefore.isAfter(now) ? notBefore : null;
     final job = MediaJob(
-      id: '${DateTime.now().microsecondsSinceEpoch}-$pid',
+      id: '${now.microsecondsSinceEpoch}-${_seq++}-$pid',
       title: title,
       course: course,
       source: source,
       kind: kind,
+      notBefore: scheduledAt,
+      stage: scheduledAt != null
+          ? '已预约 ${DateFormat('MM-dd HH:mm').format(scheduledAt.toLocal())} 开始'
+          : '等待处理',
     );
     jobs.insert(0, job);
     notifyListeners();
@@ -70,11 +84,20 @@ class JobQueue extends ChangeNotifier {
   }
 
   void _pump() {
+    final now = DateTime.now();
     while (!_closing && _running.length < 2) {
-      final job = jobs.where((j) => j.status == JobStatus.queued).firstOrNull;
-      if (job == null) return;
+      final job = jobs
+          .where(
+            (j) =>
+                j.status == JobStatus.queued &&
+                (j.notBefore == null || !j.notBefore!.isAfter(now)),
+          )
+          .firstOrNull;
+      if (job == null) break;
       final cancellation = Cancellation();
       _running[job.id] = cancellation;
+      job.notBefore = null;
+      job.stage = '等待处理';
       job.status = JobStatus.running;
       final worker = _run(job, cancellation);
       _workers[job.id] = worker;
@@ -84,6 +107,39 @@ class JobQueue extends ChangeNotifier {
         }),
       );
     }
+    _rescheduleNextTimer();
+  }
+
+  void _rescheduleNextTimer() {
+    _scheduleTimer?.cancel();
+    _scheduleTimer = null;
+    if (_closing) return;
+    final now = DateTime.now();
+    DateTime? earliest;
+    for (final j in jobs) {
+      if (j.status != JobStatus.queued || j.notBefore == null) continue;
+      if (!j.notBefore!.isAfter(now)) {
+        _scheduleTimer = Timer(Duration.zero, _pump);
+        return;
+      }
+      if (earliest == null || j.notBefore!.isBefore(earliest)) {
+        earliest = j.notBefore;
+      }
+    }
+    if (earliest != null) {
+      final delay = earliest.difference(now) + const Duration(milliseconds: 50);
+      _scheduleTimer = Timer(delay, _pump);
+    }
+  }
+
+  /// 提前立即开始一个尚未到点的定时预约任务
+  void runScheduledNow(MediaJob job) {
+    if (job.status != JobStatus.queued || job.notBefore == null) return;
+    job.notBefore = null;
+    job.stage = '等待处理';
+    notifyListeners();
+    unawaited(_persist());
+    _pump();
   }
 
   Future<void> _run(MediaJob job, Cancellation cancel) async {
@@ -166,6 +222,7 @@ class JobQueue extends ChangeNotifier {
       _running[job.id]?.cancel();
       job.stage = '正在取消';
     }
+    _rescheduleNextTimer();
     notifyListeners();
     unawaited(_persist());
   }
@@ -180,6 +237,7 @@ class JobQueue extends ChangeNotifier {
     if (job.active) return;
     jobs.remove(job);
     await history.remove(job.id);
+    _rescheduleNextTimer();
     notifyListeners();
     await _persist();
   }
@@ -187,6 +245,8 @@ class JobQueue extends ChangeNotifier {
   Future<void> shutdown() => _shutdown ??= _stop();
   Future<void> _stop() async {
     _closing = true;
+    _scheduleTimer?.cancel();
+    _scheduleTimer = null;
     for (final cancel in _running.values.toList()) {
       cancel.cancel();
     }

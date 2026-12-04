@@ -12,6 +12,7 @@ class RelayJobs {
     Cancellation,
   )
   run;
+  final void Function(Map<String, dynamic> job)? onFinished;
   final _jobs = <String, Map<String, dynamic>>{};
   Timer? _timer;
   Future<void> _writes = Future.value();
@@ -19,7 +20,7 @@ class RelayJobs {
   Future<void>? _work;
   bool _closed = false;
 
-  RelayJobs(this.store, this.run);
+  RelayJobs(this.store, this.run, {this.onFinished});
 
   Future<void> load() async {
     for (final job in jsonList(await store.read('relay-jobs.json'))) {
@@ -119,10 +120,17 @@ class RelayJobs {
         job['result'] = await run(job, cancel);
         cancel.check();
         job['state'] = 'succeeded';
+        onFinished?.call(Map<String, dynamic>.of(job));
       } catch (_) {
-        job.remove('result');
-        job['state'] = cancel.cancelled ? 'cancelled' : 'failed';
-        if (!cancel.cancelled) job['error'] = '媒体或识别任务失败，请检查服务器配置和课程状态。';
+        if (cancel.cancelled) {
+          // 长期挂机任务（auto_scan / auto_answer）被优雅取消时保留已记录的阶段性结果
+          job['state'] = 'cancelled';
+        } else {
+          job.remove('result');
+          job['state'] = 'failed';
+          job['error'] = '媒体或识别任务失败，请检查服务器配置和课程状态。';
+          onFinished?.call(Map<String, dynamic>.of(job));
+        }
       } finally {
         try {
           await _save();

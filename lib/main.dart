@@ -201,7 +201,10 @@ Future<void> main(List<String> args) async {
     windowManager.addListener(DesktopLifetime(controller));
   } else {
     AppLifecycleListener(
-      onResume: () => unawaited(controller.liveSchedule.check()),
+      onResume: () {
+        unawaited(controller.liveSchedule.check());
+        unawaited(controller.relayPush.pollOnce());
+      },
       onDetach: () => unawaited(controller.shutdown()),
     );
     var backgroundTasks = false;
@@ -211,7 +214,9 @@ Future<void> main(List<String> args) async {
           (controller.pptScanner.background &&
               controller.playback.tiles.any(
                 (tile) => tile.source.live && tile.source.isPpt,
-              ));
+              )) ||
+          controller.relayPush.activeForBackground ||
+          controller.localAutoSign.running;
       if (active == backgroundTasks) return;
       backgroundTasks = active;
       unawaited(
@@ -228,6 +233,8 @@ Future<void> main(List<String> args) async {
     controller.jobs.addListener(updateBackgroundTasks);
     controller.pptScanner.addListener(updateBackgroundTasks);
     controller.playback.addListener(updateBackgroundTasks);
+    controller.relayPush.addListener(updateBackgroundTasks);
+    controller.addListener(updateBackgroundTasks);
   }
   runApp(ClassroomApp(controller: controller));
   unawaited(

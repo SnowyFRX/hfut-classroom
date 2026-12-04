@@ -12,7 +12,7 @@ StateDirectoryMode=0700
 EnvironmentFile=/etc/hfut-relay/relay.env
 Environment=HOME=/var/lib/hfut-relay
 LoadCredentialEncrypted=school-session:/etc/hfut-relay/school-session.cred
-# 启用转写或答题时通过 drop-in 添加以下指令
+# 启用音频转写（transcript）、AI 答题（answer / auto_answer）时取消下一行注释并创建加密凭据
 # LoadCredentialEncrypted=dashscope-key:/etc/hfut-relay/dashscope-key.cred
 WorkingDirectory=/var/lib/hfut-relay
 ExecStart=/opt/hfut-relay/hfut_relay --data-dir /var/lib/hfut-relay/profile --public-url ${HFUT_RELAY_PUBLIC_URL}

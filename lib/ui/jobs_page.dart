@@ -8,6 +8,7 @@ import '../app_controller.dart';
 import '../models/course.dart';
 import '../models/job.dart';
 import '../services/file_actions.dart';
+import 'batch_transcript_dialog.dart';
 import 'common.dart';
 import 'course_dialog.dart';
 import 'course_search.dart';
@@ -27,6 +28,7 @@ class _JobsPageState extends State<JobsPage> {
   Future<void> _import(BuildContext context, JobKind kind) async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
+      allowMultiple: true,
       allowedExtensions: [
         'mp4',
         'mkv',
@@ -41,14 +43,12 @@ class _JobsPageState extends State<JobsPage> {
         'aac',
       ],
     );
-    final path = result?.files.single.path;
-    if (path == null || !context.mounted) return;
-    final source = MediaSource(
-      id: path,
-      name: p.basenameWithoutExtension(path),
-      url: path,
-    );
-    await startMediaJob(context, app, null, source, kind);
+    final paths = (result?.files ?? const <PlatformFile>[])
+        .map((f) => f.path)
+        .whereType<String>()
+        .toList();
+    if (paths.isEmpty || !context.mounted) return;
+    await runBatchLocalMediaTranscript(context, app, paths, kind: kind);
   }
 
   Future<void> _openFile(MediaJob job) async {
@@ -120,15 +120,29 @@ class _JobsPageState extends State<JobsPage> {
                   ],
                 ),
               ),
-              PopupMenuButton<JobKind>(
-                onSelected: (kind) =>
-                    guarded(context, () => _import(context, kind)),
-                itemBuilder: (_) => [
+              PopupMenuButton<String>(
+                onSelected: (value) {
+                  if (value == 'schedule') {
+                    app.navigate(6);
+                  } else if (value == 'transcript') {
+                    guarded(context, () => _import(context, JobKind.transcript));
+                  } else if (value == 'audio') {
+                    guarded(context, () => _import(context, JobKind.audio));
+                  }
+                },
+                itemBuilder: (_) => const [
                   PopupMenuItem(
-                    value: JobKind.transcript,
-                    child: Text('导入媒体并转写'),
+                    value: 'transcript',
+                    child: Text('导入媒体并转写（支持批量/定时）'),
                   ),
-                  PopupMenuItem(value: JobKind.audio, child: Text('导入媒体并提取音频')),
+                  PopupMenuItem(
+                    value: 'audio',
+                    child: Text('导入媒体并提取音频（支持批量）'),
+                  ),
+                  PopupMenuItem(
+                    value: 'schedule',
+                    child: Text('周期定时转写（智能体）'),
+                  ),
                 ],
                 child: Container(
                   padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -289,13 +303,20 @@ class _JobsPageState extends State<JobsPage> {
                                 style: TextStyle(color: color, fontSize: 12),
                               ),
                               SizedBox(width: 12),
-                              if (job.active)
+                              if (job.active) ...[
+                                if (job.isScheduledPending)
+                                  IconButton(
+                                    tooltip: '立即开始',
+                                    onPressed: () =>
+                                        app.jobs.runScheduledNow(job),
+                                    icon: const Icon(Icons.play_arrow_outlined),
+                                  ),
                                 IconButton(
                                   tooltip: '取消任务',
                                   onPressed: () => app.jobs.cancel(job),
                                   icon: Icon(Icons.stop_circle_outlined),
-                                )
-                              else ...[
+                                ),
+                              ] else ...[
                                 if (job.status == JobStatus.completed) ...[
                                   if (job.transcript != null)
                                     IconButton(
@@ -367,7 +388,7 @@ class _JobsPageState extends State<JobsPage> {
                               ],
                             ],
                           ),
-                          if (job.active) ...[
+                          if (job.active && !job.isScheduledPending) ...[
                             SizedBox(height: 16),
                             LinearProgressIndicator(
                               value:
@@ -442,6 +463,8 @@ class _JobsPageState extends State<JobsPage> {
             PopupMenuButton<String>(
               tooltip: '记录操作',
               itemBuilder: (_) => [
+                if (job.isScheduledPending)
+                  const PopupMenuItem(value: 'run_now', child: Text('立即开始')),
                 if (job.active)
                   const PopupMenuItem(value: 'cancel', child: Text('取消任务')),
                 if (job.status == JobStatus.completed) ...[
@@ -462,6 +485,8 @@ class _JobsPageState extends State<JobsPage> {
               ],
               onSelected: (action) => guarded(context, () async {
                 switch (action) {
+                  case 'run_now':
+                    app.jobs.runScheduledNow(job);
                   case 'cancel':
                     app.jobs.cancel(job);
                   case 'remove':
@@ -507,6 +532,12 @@ class _JobsPageState extends State<JobsPage> {
                 style: TextStyle(color: color, fontSize: 12),
               ),
             ),
+            if (job.isScheduledPending)
+              TextButton.icon(
+                onPressed: () => app.jobs.runScheduledNow(job),
+                icon: const Icon(Icons.play_arrow_outlined, size: 17),
+                label: const Text('立即开始'),
+              ),
             if (job.transcript != null)
               TextButton.icon(
                 onPressed: () => _showTranscript(context, job),
@@ -515,7 +546,7 @@ class _JobsPageState extends State<JobsPage> {
               ),
           ],
         ),
-        if (job.active)
+        if (job.active && !job.isScheduledPending)
           LinearProgressIndicator(
             value: job.progress > 0 ? job.progress : null,
           ),

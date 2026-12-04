@@ -6,6 +6,7 @@ import '../app_controller.dart';
 import '../models/course.dart';
 import '../models/job.dart';
 import '../services/platform_support.dart';
+import 'batch_transcript_dialog.dart';
 import 'classroom_assistant.dart';
 import 'common.dart';
 import 'course_visibility.dart';
@@ -18,13 +19,15 @@ Future<void> startMediaJob(
   AppController app,
   Course? course,
   MediaSource source,
-  JobKind kind,
-) async {
+  JobKind kind, {
+  DateTime? notBefore,
+}) async {
   if (course != null && !course.allowDownload) {
     throw StateError('学校未开放这门课程的媒体下载。');
   }
+  var scheduledAt = notBefore;
   if (kind == JobKind.transcript) {
-    if (!app.settings.usingRelay) {
+    if (!(app.settings.usingRelay && course != null)) {
       final key = await app.storage.secret('dashscope_key');
       if (!context.mounted) return;
       if (key.isEmpty) {
@@ -33,34 +36,29 @@ Future<void> startMediaJob(
         return;
       }
     }
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text('生成课堂文字'),
-        content: SizedBox(
-          width: 400,
-          child: Text(
-            '将提取所选录像的音频，通过临时传输链接交给阿里云识别。完成后自动保存全文、时间戳和 SRT 字幕。识别服务按你的账号计费。',
-            style: TextStyle(height: 1.7),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text('开始转写'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !context.mounted) return;
+    if (scheduledAt == null) {
+      final opts = await showBatchTranscriptDialog(
+        context,
+        itemCount: 1,
+        itemLabel: course == null ? '媒体' : '录像',
+        showChannelPicker: false,
+        usingRelay: app.settings.usingRelay && course != null,
+        isLocalFiles: course == null,
+      );
+      if (opts == null || !context.mounted) return;
+      scheduledAt = opts.scheduledAt;
+    }
   }
   if (app.settings.usingRelay && course != null) {
-    await submitRelayJob(app, course, source, kind.name);
-    if (context.mounted) toast(context, '任务已加入 Linux 中继队列');
+    await submitRelayJob(app, course, source, kind.name, at: scheduledAt);
+    if (context.mounted) {
+      toast(
+        context,
+        scheduledAt == null
+            ? '任务已加入 Linux 中继队列'
+            : '已加入中继定时队列（${DateFormat('MM-dd HH:mm').format(scheduledAt.toLocal())}）',
+      );
+    }
     return;
   }
   app.jobs.enqueue(
@@ -70,16 +68,24 @@ Future<void> startMediaJob(
     course: course?.subject ?? '本地媒体',
     source: source,
     kind: kind,
+    notBefore: scheduledAt,
   );
   if (context.mounted) {
-    toast(
-      context,
-      '${switch (kind) {
-        JobKind.video => '视频',
-        JobKind.audio => '音频',
-        JobKind.transcript => '转写',
-      }}任务已加入队列',
-    );
+    if (scheduledAt != null) {
+      toast(
+        context,
+        '已加入定时转写队列（${DateFormat('MM-dd HH:mm').format(scheduledAt.toLocal())}）',
+      );
+    } else {
+      toast(
+        context,
+        '${switch (kind) {
+          JobKind.video => '视频',
+          JobKind.audio => '音频',
+          JobKind.transcript => '转写',
+        }}任务已加入队列',
+      );
+    }
   }
 }
 

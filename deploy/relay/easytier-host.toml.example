@@ -1,0 +1,35 @@
+# 校园网 Linux / 桌面端 Host 侧 EasyTier 配置（--no-tun 免虚拟网卡、免 root 权限）
+# 启动命令：easytier-core -c easytier.toml -r 15888
+# 原理：配置固定虚拟 IP（如 10.144.144.10）并开启 no_tun = true 时，
+# 发往 <ipv4>:<port> 的对端连接会自动转发至本机 127.0.0.1:<port>（如 hfut_relay 8765）。
+
+hostname = "campus-linux"
+instance_name = "hfut-campus-linux"
+dhcp = false
+ipv4 = "10.144.144.10"
+listeners = ["udp://0.0.0.0:0"]
+
+[network_identity]
+network_name = "hfut-classroom-p2p"
+# 须与公网引导节点、客户端保持完全一致
+network_secret = "CHANGE_ME_EASYTIER_NETWORK_SECRET"
+
+[[peer]]
+# 若安全组已放行 11010，可填 tcp://<公网IP>:11010；
+# 若仅开放 443，请通过 Nginx /et-ws 走 WSS：
+uri = "wss://relay.example.org:443/et-ws"
+
+[flags]
+no_tun = true
+
+# ------------------------------------------------------------------
+# 客户端（访客侧）最小差异说明（由客户端 App/CLI 自动生成）：
+# hostname = "hfut-client-windows"
+# dhcp = true
+# listeners = ["udp://0.0.0.0:0"]
+# 启动端口建议隔离 RPC：easytier-core -c client.toml -r 15889
+#
+# [[port_forward]]
+# bind_addr = "127.0.0.1:18766"
+# dst_addr = "10.144.144.10:8765"
+# proto = "tcp"

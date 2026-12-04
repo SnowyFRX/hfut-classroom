@@ -40,8 +40,14 @@ class HfutApi {
   final Dio client;
   final CookieJar cookies;
   String _token = '';
+  String _relayAccessKey = '';
   LoginChallenge? _challenge;
   Map<String, dynamic> user = {};
+
+  String get relayAccessKey => _relayAccessKey;
+  void setRelayAccessKey(String value) {
+    _relayAccessKey = value.trim();
+  }
   HfutApi(this.settings, {Dio? client, CookieJar? cookies})
     : client = client ?? Dio(),
       cookies = cookies ?? CookieJar() {
@@ -84,6 +90,8 @@ class HfutApi {
       final requestHeaders = <String, dynamic>{
         ...?(headers),
         if (allowed && authenticated) 'Token': _token,
+        if (allowed && settings.usingRelay && _relayAccessKey.isNotEmpty)
+          'X-Relay-Access-Key': _relayAccessKey,
       };
       Response<dynamic> response;
       try {
@@ -389,7 +397,11 @@ class HfutApi {
         target?.port != _live.port) {
       return {};
     }
-    if (settings.usingRelay) return const {};
+    if (settings.usingRelay) {
+      return _relayAccessKey.isNotEmpty
+          ? {'X-Relay-Access-Key': _relayAccessKey}
+          : const {};
+    }
     return {
       'Token': _token,
       'Cookie': 'Token=$_token; JSESSIONID=$_token',
@@ -405,10 +417,15 @@ class HfutApi {
     if (!settings.usingRelay || !path.startsWith('/v1/')) {
       throw const ApiException('请先配置中继。');
     }
+    final headers = <String, String>{
+      if (path == '/v1/pair' && _live.scheme == 'http')
+        'X-Relay-Client-Origin': _live.origin,
+    };
     final response = await _request(
       _live.resolve(path),
       method: method,
       data: data,
+      headers: headers.isEmpty ? null : headers,
     );
     final decoded = _decode(response.data);
     if (decoded['success'] != true) {
@@ -434,7 +451,11 @@ class HfutApi {
         destination,
         options: Options(
           followRedirects: false,
-          headers: {'Token': _token},
+          headers: {
+            'Token': _token,
+            if (_relayAccessKey.isNotEmpty)
+              'X-Relay-Access-Key': _relayAccessKey,
+          },
           receiveTimeout: const Duration(seconds: 45),
           validateStatus: (status) => status == 200,
         ),
@@ -730,4 +751,28 @@ class HfutApi {
         .add(Duration(milliseconds: (seconds * 1000).round()))
         .toIso8601String();
   }
+
+  Future<Map<String, dynamic>> autoSignStatus() =>
+      relayRequest('/v1/autosign/status');
+
+  Future<Map<String, dynamic>> updateAutoSignConfig(
+    Map<String, dynamic> config,
+  ) => relayRequest('/v1/autosign/config', method: 'PUT', data: config);
+
+  Future<Map<String, dynamic>> triggerAutoSign({String platform = 'all'}) =>
+      relayRequest(
+        '/v1/autosign/trigger',
+        method: 'POST',
+        data: {'platform': platform},
+      );
+
+  Future<Map<String, dynamic>> testAutoSignWebhook([String? url]) =>
+      relayRequest(
+        '/v1/autosign/test-webhook',
+        method: 'POST',
+        data: {if (url != null) 'url': url},
+      );
+
+  Future<Map<String, dynamic>> clearAutoSignEvents() =>
+      relayRequest('/v1/autosign/clear-events', method: 'POST', data: {});
 }

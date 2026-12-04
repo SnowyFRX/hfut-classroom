@@ -1,0 +1,81 @@
+# 公网 Nginx 443 虚拟主机模板（双层鉴权 + SSE/流式透传 + EasyTier WSS 复用 443）
+# 请先生成两个鉴权文件：
+# 1. /etc/nginx/snippets/hfut_relay_auth.conf (chmod 600 root:root):
+#    if ($http_x_relay_access_key != "CHANGE_ME_48_HEX_ACCESS_KEY") { return 403; }
+# 2. /etc/nginx/.htpasswd_hfut_relay (chmod 640 root:www-data):
+#    printf '%s\n' "CHANGE_ME_PAIR_PASS" | openssl passwd -6 -stdin | sed 's/^/hfut-pair:/'
+
+server {
+    listen 443 ssl http2;
+    server_name relay.example.org;
+
+    ssl_certificate /etc/letsencrypt/live/relay.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/relay.example.org/privkey.pem;
+
+    client_max_body_size 16m;
+
+    # 1. 配对审批网页：Nginx Basic Auth（防止扫出配对入口后被外部直接打开）
+    location ^~ /pair/ {
+        auth_basic "HFUT Relay Pairing";
+        auth_basic_user_file /etc/nginx/.htpasswd_hfut_relay;
+        proxy_pass http://127.0.0.1:18765;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 600s;
+    }
+
+    # 2. 健康检查与核心 API：网关校验 X-Relay-Access-Key（缺失/错误直接 403）
+    location = /healthz {
+        include /etc/nginx/snippets/hfut_relay_auth.conf;
+        proxy_pass http://127.0.0.1:18765;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 60s;
+    }
+
+    location ~ ^/(v1|api|media)/ {
+        include /etc/nginx/snippets/hfut_relay_auth.conf;
+        proxy_pass http://127.0.0.1:18765;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 600s;
+    }
+
+    # 3. EasyTier 443 WebSocket 信令与加密中转回退入口
+    location = /et-ws {
+        proxy_pass http://127.0.0.1:11011/;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    # 其余路径统一 404
+    location / {
+        return 404;
+    }
+}

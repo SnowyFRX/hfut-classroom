@@ -55,8 +55,8 @@ class _LiveCodeDialog extends StatelessWidget {
               contentPadding: EdgeInsets.zero,
               value: scanner.background,
               onChanged: app.setBackgroundScan,
-              title: const Text('后台识别'),
-              subtitle: const Text('关闭此窗口后继续识别当前直播的 PPT 画面'),
+              title: const Text('后台持续检测直播 PPT'),
+              subtitle: const Text('关闭此窗口后继续每 2 秒截一帧检测，并在「课程助手 → 扫签到」按策略自动提交'),
             ),
             if (!app.playback.tiles.any(
               (tile) => tile.source.live && tile.source.isPpt,

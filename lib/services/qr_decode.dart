@@ -27,8 +27,11 @@ String? decodeQr(Uint8List bytes) {
   return frame == null ? null : _readQr(frame)?.text;
 }
 
-Uint8List encodeQrPreview(String text) {
-  final matrix = Encoder.encode(text, ErrorCorrectionLevel.m).matrix!;
+Uint8List encodeQrPreview(
+  String text, {
+  ErrorCorrectionLevel? level,
+}) {
+  final matrix = Encoder.encode(text, level ?? ErrorCorrectionLevel.m).matrix!;
   const unit = 5, margin = 4;
   final frame = image.Image(
     width: (matrix.width + margin * 2) * unit,

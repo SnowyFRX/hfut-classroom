@@ -288,8 +288,8 @@ class _AppearanceSectionState extends State<AppearanceSection> {
         ),
         const SizedBox(height: 10),
         Text(
-          '选择后立即生效并保存。图片会保存在本机，内容区域保持清晰可读。',
-          style: TextStyle(fontSize: 12, color: palette.mutedText),
+          '选择后立即生效并自动保存，无需点击底部「保存设置」。使用自定义壁纸时，建议将面板不透明度保持在 75%–90%，以确保课表和输入框清晰可读。',
+          style: TextStyle(fontSize: 12, color: palette.mutedText, height: 1.45),
         ),
       ],
     );

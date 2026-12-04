@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../models/course.dart';
 import '../models/appearance.dart';
-export '../models/appearance.dart' show PaletteContext, courseAppearanceKey;
+export '../models/appearance.dart'
+    show AppPalette, PaletteContext, courseAppearanceKey;
 
 const accent = Color(0xff405e4e);
 const surface = Color(0xffffffff);
@@ -254,4 +255,73 @@ class CourseCard extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// 设置页统一说明与引导卡片，在桌面端与 320px 手机窄屏下均可紧凑折行展示。
+class SettingGuideCard extends StatelessWidget {
+  final String title;
+  final List<String> lines;
+  final IconData icon;
+  final Widget? footer;
+
+  const SettingGuideCard({
+    super.key,
+    required this.title,
+    required this.lines,
+    this.icon = Icons.lightbulb_outline,
+    this.footer,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: p.accent.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: p.accent.withValues(alpha: 0.22)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 16, color: p.accent),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: p.ink,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (lines.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            for (var i = 0; i < lines.length; i++) ...[
+              if (i > 0) const SizedBox(height: 3),
+              Text(
+                lines[i],
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.45,
+                  color: p.mutedText,
+                ),
+              ),
+            ],
+          ],
+          if (footer != null) ...[
+            const SizedBox(height: 10),
+            footer!,
+          ],
+        ],
+      ),
+    );
+  }
 }

@@ -2,18 +2,40 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'models/course.dart';
 import 'models/appearance.dart';
 import 'models/academic_course.dart';
+import 'models/job.dart';
 import 'models/settings.dart';
 import 'models/live_playback.dart';
+import 'agent/agent_config.dart';
+import 'agent/agent_scheduler.dart';
+import 'agent/classroom_agent.dart';
+import 'classroom_core/auto_sign_engine.dart';
+import 'classroom_core/chaoxing_client.dart';
+import 'classroom_core/models.dart';
+import 'classroom_core/rain_client.dart';
+import 'classroom_core/store.dart';
+import 'cli/store.dart';
+import 'course_helper/platform.dart';
+import 'course_helper/push/notification.dart';
+import 'course_helper/session/account.dart';
+import 'course_helper/session/cookie.dart';
+import 'course_helper/utils/storage.dart';
+import 'relay/tunnel_manager.dart';
+import 'services/desktop_host_service.dart';
 import 'services/hfut_api.dart';
 import 'services/live_schedule.dart';
+import 'services/mobile_services.dart';
+import 'services/platform_support.dart';
 import 'services/job_queue.dart';
 import 'services/playback.dart';
 import 'services/qr_notifier.dart';
+import 'services/relay_push.dart';
 import 'services/storage.dart';
 import 'services/course_visibility.dart';
+import 'course_helper/services/auto_sign_controller.dart';
 
 class AppController extends ChangeNotifier {
   final AppStorage storage;
@@ -26,9 +48,30 @@ class AppController extends ChangeNotifier {
   final HfutApi api;
   late final PlaybackController playback;
   late final JobQueue jobs;
-  late final QrNotifier qr;
   late final PptScanner pptScanner;
+  late final AutoSignController autoSign;
   late final LiveSchedule liveSchedule;
+  late final RelayPushService relayPush = RelayPushService(
+    api: api,
+    storage: storage,
+  );
+  late final DesktopRelayHostService desktopHost = DesktopRelayHostService(
+    storage: storage,
+    mainApi: api,
+    onHostStateChanged: _onDesktopHostStateChanged,
+  );
+  late final EasyTierTunnelManager clientP2pTunnel = EasyTierTunnelManager(
+    stateDir: storage.root.path,
+    instanceTag: 'easytier-client',
+    onStatusChanged: (_) => _notify(),
+  );
+  TunnelRuntimeStatus get clientP2pStatus => clientP2pTunnel.status;
+  AgentTaskScheduler? agentScheduler;
+  late final AgentStore _localAgentStore = AgentStore(storage.root.path);
+  late final HelperStore _localHelperStore = HelperStore(_localAgentStore);
+  late final AutoSignEngine localAutoSign;
+  bool get autoSignViaRelay =>
+      settings.usingRelay && connected && !settings.autoSignLocal;
   bool _scheduledScan = false;
   DateTime? _lastCodeNotice;
   int _playRequest = 0;
@@ -69,15 +112,20 @@ class AppController extends ChangeNotifier {
     );
     jobs = JobQueue(storage, this.api, settings);
     courseVisibility = CourseVisibility(storage, demo: demo);
-    qr = QrNotifier(storage, playback, settings, (text) {
-      message = text;
-      _notify();
-    });
     pptScanner = PptScanner(playback)..addListener(_onPptScan);
+    autoSign = AutoSignController(pptScanner, () => settings);
     liveSchedule = LiveSchedule(storage, onStart: _startScheduledLive)
       ..addListener(_onScheduleChanged);
+    localAutoSign = AutoSignEngine(
+      helperStore: _localHelperStore,
+      chaoxing: HeadlessChaoxingClient(_localHelperStore),
+      rain: HeadlessRainClient(_localHelperStore),
+      onAlert: _onLocalAutoSignAlert,
+      onStateChanged: _notify,
+    );
     playback.addListener(_onPlaybackChanged);
     jobs.addListener(_onJobsChanged);
+    desktopHost.addListener(_notify);
   }
   void _onPlaybackChanged() {
     if (page == 1) _notify();
@@ -124,6 +172,8 @@ class AppController extends ChangeNotifier {
     await courseVisibility.load();
     await jobs.load();
     await liveSchedule.load();
+    await relayPush.initialize();
+    await _initAgentScheduler();
     if (_closed) return;
     if (demo) {
       courses = demoCourses();
@@ -132,6 +182,9 @@ class AppController extends ChangeNotifier {
       _notify();
       return;
     }
+    await _initLocalAutoSign();
+    await agentScheduler?.start();
+    api.setRelayAccessKey(await storage.secret('relay_access_key'));
     username = await storage.secret('username');
     automaticLogin = await storage.secret('auto_login') != 'disabled';
     final cache = await storage.readJson('courses.json');
@@ -141,8 +194,13 @@ class AppController extends ChangeNotifier {
     ).map(AcademicCourse.new).toList();
     if (_closed) return;
     ready = true;
-    qr.restart();
     _notify();
+    if (AppPlatform.desktop && settings.hostAutoStart) {
+      unawaited(_tryAutoStartDesktopHost());
+    }
+    if (settings.relayMode == RelayConnectionMode.relayP2p) {
+      await _ensureClientP2pStarted();
+    }
     await restoreSession();
     if (connected && !_closed) await refresh();
     unawaited(liveSchedule.check());
@@ -168,15 +226,22 @@ class AppController extends ChangeNotifier {
       if (settings.usingRelay) {
         final token = await storage.secret('relay_token');
         if (token.isEmpty) {
-          message = '请扫码连接 Linux 中继。';
+          message = settings.relayMode == RelayConnectionMode.relayP2p
+              ? '请配对 P2P 打洞中继。'
+              : '请扫码连接中继主机。';
           return;
         }
         try {
           await api.restoreToken(token);
           if (_closed || generation != _generation) return;
           connected = true;
-          username = 'Linux 中继';
-          message = '已连接 Linux 中继';
+          final isP2p = settings.relayMode == RelayConnectionMode.relayP2p;
+          username = isP2p ? 'P2P 打洞中继' : 'Linux 中继';
+          message = isP2p ? '已连接 P2P 打洞中继' : '已连接中继主机';
+          relayPush.updateConnection(settings.usingRelay && connected);
+          if (autoSignViaRelay && localAutoSign.running) {
+            unawaited(localAutoSign.stop());
+          }
         } on ApiException catch (error) {
           if (!error.needsLogin) rethrow;
           if (_closed || generation != _generation) return;
@@ -321,8 +386,119 @@ class AppController extends ChangeNotifier {
           .toList()
         ..sort();
   void navigate(int value) {
+    if (value < 0 || value > 6) return;
     page = value;
     _notify();
+  }
+
+  Future<void> _initAgentScheduler() async {
+    final store = AgentStore(storage.root.path);
+    await store.initialize();
+    final configStore = AgentConfigStore(
+      store,
+      readSecret: storage.secret,
+    );
+    final agent = ClassroomAgent(
+      configStore: configStore,
+      onPushAlert: (category, title, body, meta) async {
+        message = '$title：$body';
+        _notify();
+      },
+    );
+    agentScheduler = AgentTaskScheduler(
+      configStore: configStore,
+      agent: agent,
+      onTranscribeTask: _handleScheduledTranscribe,
+      onPushAlert: (category, title, body, meta) async {
+        message = '$title：$body';
+        _notify();
+      },
+    );
+  }
+
+  Future<AgentTranscribeResult> _handleScheduledTranscribe(
+    AgentScheduledTask task,
+  ) async {
+    final targetId = (task.sessionId ?? '').trim();
+    final filter = task.courseFilter.trim().toLowerCase();
+    Course? matched;
+    if (targetId.isNotEmpty) {
+      matched = courses.where((c) => c.id == targetId).firstOrNull;
+    }
+    if (matched == null && filter.isNotEmpty) {
+      final candidates = courses
+          .where(
+            (c) =>
+                c.subject.toLowerCase().contains(filter) ||
+                c.name.toLowerCase().contains(filter),
+          )
+          .toList()
+        ..sort(
+          (a, b) =>
+              (b.start ?? DateTime(1970)).compareTo(a.start ?? DateTime(1970)),
+        );
+      matched = candidates.firstOrNull;
+    }
+    if (matched == null) {
+      return AgentTranscribeResult(
+        ok: false,
+        sessionId: targetId,
+        error: '未匹配到课程（关键词：${task.courseFilter}）',
+      );
+    }
+    try {
+      final info = await detail(matched);
+      final sources = info.recordings.where((s) => !s.live).toList();
+      if (sources.isEmpty) {
+        message = '定时转写提示：《${matched.subject}》暂无已发布的回放录像';
+        _notify();
+        return AgentTranscribeResult(
+          ok: false,
+          sessionId: matched.id,
+          courseName: matched.subject,
+          error: '该课次暂无已发布的回放录像',
+        );
+      }
+      var chosen = sources.first;
+      if (task.channel == 'ppt') {
+        chosen =
+            sources
+                .where(
+                  (s) => s.name.contains('PPT') || s.name.contains('屏幕'),
+                )
+                .firstOrNull ??
+            sources.first;
+      } else if (task.channel == 'teacher') {
+        chosen =
+            sources
+                .where(
+                  (s) => s.name.contains('教师') || s.name.contains('主讲'),
+                )
+                .firstOrNull ??
+            sources.first;
+      }
+      final job = jobs.enqueue(
+        title: matched.name,
+        course: matched.subject,
+        source: chosen,
+        kind: JobKind.transcript,
+      );
+      message = '已触发定时转写：《${matched.subject}》（${chosen.name}）';
+      _notify();
+      return AgentTranscribeResult(
+        ok: true,
+        sessionId: matched.id,
+        courseName: matched.subject,
+        transcriptText: '已提交本机转写队列（任务 ${job.id}，通道 ${chosen.name}）',
+      );
+    } catch (e) {
+      return AgentTranscribeResult(
+        ok: false,
+        sessionId: matched.id,
+        courseName: matched.subject,
+        error: '$e',
+      );
+    }
   }
 
   // Dragging a slider updates the actual scene without writing a file per frame.
@@ -464,15 +640,86 @@ class AppController extends ChangeNotifier {
     _notify();
   }
 
+  Future<void> _onDesktopHostStateChanged(bool active) async {
+    if (_closed) return;
+    if (active) {
+      await agentScheduler?.stop();
+    } else if (!demo) {
+      await agentScheduler?.start();
+    }
+    _notify();
+  }
+
+  Future<void> _tryAutoStartDesktopHost() async {
+    try {
+      await desktopHost.startHost(settings);
+    } catch (_) {
+      // 状态与错误已记录在 desktopHost 内供设置页查看
+    }
+  }
+
+  Future<bool> _ensureClientP2pStarted() async {
+    if (_closed || demo) return false;
+    final networkName = settings.p2pNetworkName.trim();
+    final networkSecret = (await storage.secret('p2p_network_secret')).trim();
+    final peerUrl = settings.p2pPeerUrl.trim();
+    if (networkName.isEmpty || networkSecret.isEmpty || peerUrl.isEmpty) {
+      return false;
+    }
+    try {
+      await clientP2pTunnel.start(
+        EasyTierConfig(
+          role: EasyTierRole.client,
+          instanceName: 'hfut-client',
+          networkName: networkName,
+          networkSecret: networkSecret,
+          peerUrls: [peerUrl],
+          hostname: 'hfut-client-${Platform.operatingSystem}',
+          targetVirtualIp: settings.p2pTargetVirtualIp.trim(),
+          targetPort: settings.p2pTargetPort,
+          localForwardPort: settings.p2pLocalPort,
+          rpcPortalPort: 15889,
+          noTun: true,
+        ),
+        coreBinaryPath: settings.easytierCorePath,
+        cliBinaryPath: settings.easytierCliPath,
+      );
+      return await clientP2pTunnel.waitUntilLocalPortReady(
+        settings.p2pLocalPort,
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> restartClientP2p() => _ensureClientP2pStarted();
+
+  Future<void> refreshClientP2pStatus() async {
+    await clientP2pTunnel.refreshPeers();
+    _notify();
+  }
+
   Future<void> connectRelay(String token, String origin) async {
     final generation = _generation;
-    if (!settings.usingRelay || settings.relayBase != origin || _closed) return;
+    if (!settings.usingRelay ||
+        settings.effectiveRelayBase != origin ||
+        _closed) {
+      return;
+    }
     await api.restoreToken(token);
     if (_closed || generation != _generation) return;
     await storage.setSecret('relay_token', token);
     connected = true;
-    username = 'Linux 中继';
-    message = 'Linux 中继配对成功';
+    username = settings.relayMode == RelayConnectionMode.relayP2p
+        ? 'P2P 打洞中继'
+        : 'Linux 中继';
+    message = settings.relayMode == RelayConnectionMode.relayP2p
+        ? 'P2P 打洞中继配对成功'
+        : 'Linux 中继配对成功';
+    relayPush.updateConnection(settings.usingRelay && connected);
+    if (autoSignViaRelay && localAutoSign.running) {
+      unawaited(localAutoSign.stop());
+    }
     _notify();
     await refresh();
   }
@@ -662,23 +909,77 @@ class AppController extends ChangeNotifier {
   Future<void> saveSettings(
     AppSettings updated, {
     String? asrKey,
-    String? feishuSecret,
+    String? relayAccessKey,
+    String? p2pSecret,
+    String? hostOwnerKey,
+    String? hostAccessKey,
+    String? hostP2pSecret,
+    String? hostFrpToken,
   }) async {
     final changedServer =
         settings.effectiveLiveBase != updated.effectiveLiveBase ||
         settings.effectiveCasBase != updated.effectiveCasBase ||
         settings.effectiveService != updated.effectiveService;
+    final p2pParamsChanged =
+        settings.relayMode != updated.relayMode ||
+        settings.p2pPeerUrl != updated.p2pPeerUrl ||
+        settings.p2pNetworkName != updated.p2pNetworkName ||
+        settings.p2pTargetVirtualIp != updated.p2pTargetVirtualIp ||
+        settings.p2pTargetPort != updated.p2pTargetPort ||
+        settings.p2pLocalPort != updated.p2pLocalPort ||
+        settings.easytierCorePath != updated.easytierCorePath ||
+        (p2pSecret != null);
     if (changedServer) await logout();
     settings = updated;
     api.settings = updated;
     jobs.settings = updated;
-    qr.settings = updated;
     await storage.saveSettings(updated);
     if (asrKey != null) await storage.setSecret('dashscope_key', asrKey);
-    if (feishuSecret != null) {
-      await storage.setSecret('feishu_secret', feishuSecret);
+    if (relayAccessKey != null) {
+      final clean = relayAccessKey.trim();
+      await storage.setSecret('relay_access_key', clean);
+      api.setRelayAccessKey(clean);
     }
-    qr.restart();
+    if (p2pSecret != null) {
+      await storage.setSecret('p2p_network_secret', p2pSecret.trim());
+    }
+    if (hostOwnerKey != null) {
+      await storage.setSecret(
+        DesktopRelayHostService.ownerKeySecret,
+        hostOwnerKey.trim(),
+      );
+    }
+    if (hostAccessKey != null) {
+      await storage.setSecret(
+        DesktopRelayHostService.accessKeySecret,
+        hostAccessKey.trim(),
+      );
+    }
+    if (hostP2pSecret != null) {
+      await storage.setSecret(
+        DesktopRelayHostService.p2pSecretKey,
+        hostP2pSecret.trim(),
+      );
+    }
+    if (hostFrpToken != null) {
+      await storage.setSecret(
+        DesktopRelayHostService.frpTokenSecret,
+        hostFrpToken.trim(),
+      );
+    }
+    if (updated.relayMode != RelayConnectionMode.relayP2p) {
+      await clientP2pTunnel.stop();
+    } else if (p2pParamsChanged || !clientP2pTunnel.status.running) {
+      await _ensureClientP2pStarted();
+    }
+    relayPush.updateConnection(updated.usingRelay && connected);
+    if (autoSignViaRelay && localAutoSign.running) {
+      unawaited(localAutoSign.stop());
+    } else if (!autoSignViaRelay &&
+        localAutoSign.config.enabled &&
+        !localAutoSign.running) {
+      unawaited(localAutoSign.start());
+    }
     message = changedServer ? '服务地址已更新，请重新登录' : '设置已保存';
     _notify();
     await playback.updateLivePolicy(
@@ -720,6 +1021,7 @@ class AppController extends ChangeNotifier {
     await playback.clear();
     await api.logout();
     connected = false;
+    relayPush.updateConnection(false);
     courses = [];
     catalog = [];
     subject = '';
@@ -751,6 +1053,11 @@ class AppController extends ChangeNotifier {
   Future<void> shutdown() => _shutdown ??= _stop();
   @override
   void dispose() {
+    unawaited(agentScheduler?.stop());
+    unawaited(clientP2pTunnel.stop());
+    desktopHost.removeListener(_notify);
+    desktopHost.dispose();
+    relayPush.dispose();
     appearanceChanges.dispose();
     super.dispose();
   }
@@ -758,7 +1065,11 @@ class AppController extends ChangeNotifier {
   Future<void> _stop() async {
     _closed = true;
     _generation++;
-    qr.close();
+    await agentScheduler?.stop();
+    await clientP2pTunnel.stop();
+    await localAutoSign.stop();
+    await desktopHost.stopHost();
+    autoSign.close();
     pptScanner.removeListener(_onPptScan);
     pptScanner.close();
     liveSchedule.close();
@@ -828,4 +1139,271 @@ class AppController extends ChangeNotifier {
           (a.start ?? DateTime(1970)).compareTo(b.start ?? DateTime(1970)),
     );
   }
+
+  Future<void> _initLocalAutoSign() async {
+    try {
+      await _localAgentStore.initialize();
+      await localAutoSign.load();
+      await syncClientAccountsToLocalHelperStore();
+      if (localAutoSign.config.enabled && !autoSignViaRelay) {
+        await localAutoSign.start();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _onLocalAutoSignAlert({
+    required String title,
+    required String body,
+    required String level,
+    required Map<String, dynamic> meta,
+  }) async {
+    if (Platform.isAndroid) {
+      await MobileServices.showAlertNotification(title: title, body: body);
+      await MobileServices.updateBackgroundStatus(
+        title: '工大课堂直播姬 · 自动签到在线',
+        text: title,
+      );
+      return;
+    }
+    await NotificationService().show(
+      title: title,
+      body: body,
+      androidDetails: const AndroidNotificationDetails(
+        'classroom_alerts',
+        '自动签到提醒',
+        importance: Importance.high,
+        priority: Priority.high,
+      ),
+    );
+  }
+
+  /// 收集桌面/手机 `course_helper` 已登录账号及其双槽 Cookie 快照
+  Future<List<ClientHelperAccountSnapshot>> collectClientHelperAccounts() async {
+    final result = <ClientHelperAccountSnapshot>[];
+    for (final pType in [PlatformType.chaoxing, PlatformType.rainClassroom]) {
+      final accounts = AccountManager.getAccountsForPlatform(pType);
+      final activeUid = AccountManager.getSessionIdForPlatform(pType);
+      final hPlat = pType == PlatformType.chaoxing
+          ? HelperPlatform.chaoxing
+          : HelperPlatform.rainClassroom;
+
+      for (final user in accounts) {
+        RainServer? rainServer;
+        if (pType == PlatformType.rainClassroom) {
+          final serverStr = user.deviceInfo?['server']?.toString();
+          rainServer = serverStr != null && serverStr.isNotEmpty
+              ? RainServer.fromString(serverStr)
+              : RainServer.fromString(PlatformManager().currentServer.name);
+        }
+        final targetUri = hPlat == HelperPlatform.chaoxing
+            ? Uri.parse('https://mooc1-1.chaoxing.com/')
+            : Uri.parse((rainServer ?? RainServer.yuketang).baseUrl);
+
+        var webCookies = const <Cookie>[];
+        var appCookies = const <Cookie>[];
+        final webJar = CookieManager.getCookieJarForUser(user.uid);
+        if (webJar != null) {
+          webCookies = await webJar.loadForRequest(targetUri);
+        }
+        if (hPlat == HelperPlatform.rainClassroom) {
+          final appJar = CookieManager.getAppCookieJarForUser(user.uid);
+          if (appJar != null) {
+            appCookies = await appJar.loadForRequest(targetUri);
+          }
+        }
+        result.add(
+          ClientHelperAccountSnapshot(
+            account: HelperAccount(
+              uid: user.uid,
+              name: user.name,
+              phone: user.phone,
+              school: user.school,
+              avatar: user.avatar,
+              platform: hPlat,
+              server: rainServer,
+              status: user.status,
+              deviceInfo: user.deviceInfo,
+              imAccount: user.imAccount,
+            ),
+            active: user.uid == activeUid,
+            uri: targetUri,
+            webCookies: webCookies,
+            appCookies: appCookies,
+          ),
+        );
+      }
+    }
+    return result;
+  }
+
+  /// 将桌面/手机 `course_helper` 已登录账号与双槽 Cookie 同步到本机纯 Dart `HelperStore`
+  Future<void> syncClientAccountsToLocalHelperStore() async {
+    try {
+      await _localAgentStore.initialize();
+      for (final snap in await collectClientHelperAccounts()) {
+        final account = snap.account;
+        await _localHelperStore.saveAccount(account, setActive: snap.active);
+        for (final (slot, cookies) in [
+          (CookieSlot.web, snap.webCookies),
+          (CookieSlot.app, snap.appCookies),
+        ]) {
+          if (cookies.isEmpty) continue;
+          await _localHelperStore.saveCookies(
+            account.uid,
+            snap.uri,
+            cookies,
+            platform: account.platform,
+            server: account.server,
+            slot: slot,
+          );
+        }
+      }
+      await localAutoSign.notifyAccountsChanged();
+    } catch (_) {}
+  }
+
+  /// 已配对并连接中继（不论自动签到由哪一端执行）
+  bool get relayReady => settings.usingRelay && connected;
+
+  /// 一键配置：把本机已登录账号与双槽 Cookie 推送到中继端课程助手存储，返回同步账号数
+  Future<int> syncClientAccountsToRelay() async {
+    if (!relayReady) throw StateError('尚未连接中继。');
+    final snapshots = await collectClientHelperAccounts();
+    if (snapshots.isEmpty) return 0;
+    final result = await api.relayRequest(
+      '/v1/helper/accounts/import',
+      method: 'POST',
+      data: {
+        'accounts': [
+          for (final snap in snapshots.take(20)) snap.toImportJson(),
+        ],
+      },
+    );
+    return int.tryParse('${result['imported'] ?? 0}') ?? 0;
+  }
+
+  /// 切换全天候自动签到的执行端；两端互斥，切换后立即停止另一端的引擎
+  Future<void> setAutoSignLocal(bool local) async {
+    if (settings.autoSignLocal != local) {
+      settings.autoSignLocal = local;
+      await storage.saveSettings(settings);
+    }
+    if (autoSignViaRelay) {
+      if (localAutoSign.running) await localAutoSign.stop();
+    } else if (local && relayReady) {
+      final status = await api.autoSignStatus();
+      final remote = AutoSignConfig.fromJson(status['config']);
+      if (remote.enabled) {
+        await api.updateAutoSignConfig(
+          remote.copyWith(enabled: false).toJson(),
+        );
+      }
+    }
+    _notify();
+  }
+
+  Future<Map<String, dynamic>> fetchAutoSignStatus() async {
+    if (autoSignViaRelay) {
+      return api.autoSignStatus();
+    }
+    if (demo) {
+      return localAutoSign.statusPayload();
+    }
+    await localAutoSign.load();
+    return localAutoSign.statusPayload();
+  }
+
+  Future<Map<String, dynamic>> saveAutoSignConfig(AutoSignConfig cfg) async {
+    try {
+      final prefs = StorageManager.prefs;
+      if (cfg.primaryLocation != null && cfg.primaryLocation!.valid) {
+        await prefs.setString(
+          'cx_primary_location_json',
+          jsonEncode(cfg.primaryLocation!.toJson()),
+        );
+      } else {
+        await prefs.remove('cx_primary_location_json');
+      }
+      if (cfg.localFacePath.trim().isNotEmpty) {
+        await prefs.setString('cx_local_face_path', cfg.localFacePath.trim());
+      } else {
+        await prefs.remove('cx_local_face_path');
+      }
+      await prefs.setString('geo_tx_key', cfg.txMapKey.trim());
+      await prefs.setString('geo_amap_key', cfg.amapKey.trim());
+    } catch (_) {}
+
+    if (autoSignViaRelay) {
+      if (localAutoSign.running) await localAutoSign.stop();
+      return api.updateAutoSignConfig(cfg.toJson());
+    }
+
+    await syncClientAccountsToLocalHelperStore();
+    await localAutoSign.updateConfig(cfg);
+    return localAutoSign.statusPayload();
+  }
+
+  Future<Map<String, dynamic>> triggerAutoSignNow({
+    String platform = 'all',
+  }) async {
+    if (autoSignViaRelay) {
+      return api.triggerAutoSign(platform: platform);
+    }
+    await syncClientAccountsToLocalHelperStore();
+    final summary = await localAutoSign.triggerNow(platform: platform);
+    return {'summary': summary, 'status': localAutoSign.statusPayload()};
+  }
+
+  Future<({bool ok, String detail})> testAutoSignWebhook([String? url]) async {
+    if (autoSignViaRelay) {
+      final res = await api.testAutoSignWebhook(url);
+      return (ok: res['ok'] == true, detail: '${res['detail'] ?? ''}');
+    }
+    return localAutoSign.testWebhook(url);
+  }
+
+  Future<Map<String, dynamic>> clearAutoSignEvents() async {
+    if (autoSignViaRelay) {
+      return api.clearAutoSignEvents();
+    }
+    await localAutoSign.clearEvents();
+    return localAutoSign.statusPayload();
+  }
+}
+
+/// 客户端课程助手账号与双槽 Cookie 快照（用于同步到本机或中继端 HelperStore）
+class ClientHelperAccountSnapshot {
+  final HelperAccount account;
+  final bool active;
+  final Uri uri;
+  final List<Cookie> webCookies;
+  final List<Cookie> appCookies;
+
+  const ClientHelperAccountSnapshot({
+    required this.account,
+    required this.active,
+    required this.uri,
+    this.webCookies = const [],
+    this.appCookies = const [],
+  });
+
+  static Map<String, dynamic> cookieJson(Cookie c) => {
+    'name': c.name,
+    'value': c.value,
+    if (c.domain != null) 'domain': c.domain,
+    'path': c.path ?? '/',
+    'secure': c.secure,
+    'httpOnly': c.httpOnly,
+    if (c.expires != null) 'expires': c.expires!.toUtc().toIso8601String(),
+  };
+
+  Map<String, dynamic> toImportJson() => {
+    'account': account.toJson(),
+    'active': active,
+    'uri': uri.toString(),
+    'cookies': {
+      'web': webCookies.map(cookieJson).toList(),
+      'app': appCookies.map(cookieJson).toList(),
+    },
+  };
 }

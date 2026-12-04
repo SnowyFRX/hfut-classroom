@@ -1,9 +1,13 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hfut_live/app_controller.dart';
+import 'package:hfut_live/course_helper/api/api_service.dart';
+import 'package:hfut_live/course_helper/course_helper_bootstrap.dart';
 import 'package:hfut_live/main.dart';
 import 'package:hfut_live/models/settings.dart';
 import 'package:hfut_live/models/live_playback.dart';
@@ -41,21 +45,35 @@ void main() {
       final root = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('hfut-widget-'),
       ))!;
+      SharedPreferences.setMockInitialValues({});
+      const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        pathChannel,
+        (_) async => root.path,
+      );
       final app = AppController(
         MemoryStorage(root),
         AppSettings(downloadDirectory: root.path),
         demo: true,
       );
       await tester.runAsync(app.initialize);
+      courseHelperApiInitializer = ApiService.initialize;
+      await tester.runAsync(initializeCourseHelper);
       tester.view.physicalSize = const Size(1000, 760);
       tester.view.devicePixelRatio = 1;
       addTearDown(() async {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          pathChannel,
+          null,
+        );
         tester.view.resetPhysicalSize();
         tester.view.resetDevicePixelRatio();
-        app.qr.close();
+        app.autoSign.close();
         app.api.close();
         app.dispose();
-        await root.delete(recursive: true);
+        try {
+          await root.delete(recursive: true);
+        } catch (_) {}
       });
       await tester.pumpWidget(ClassroomApp(controller: app));
       await tester.pumpAndSettle();
@@ -70,41 +88,30 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.tap(find.text('课程助手'));
       await tester.pumpAndSettle();
-      expect(find.text('学习通'), findsOneWidget);
-      expect(find.text('雨课堂'), findsOneWidget);
-      await tester.tap(find.text('学习通'));
-      await tester.pump();
-      expect(find.textContaining('i.chaoxing.com'), findsOneWidget);
-      expect(find.byTooltip('返回平台列表'), findsOneWidget);
-      expect(find.text('扫码与定时'), findsOneWidget);
-      await tester.tap(find.byTooltip('返回平台列表'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('保存课程链接'));
-      await tester.pumpAndSettle();
-      await tester.enterText(find.widgetWithText(TextField, '名称'), '我的课');
-      await tester.enterText(
-        find.widgetWithText(TextField, '官方课程或活动链接'),
-        'https://www.yuketang.cn/v2/web/index',
+      expect(
+        find.descendant(
+          of: find.byType(SegmentedButton<int>),
+          matching: find.text('课程'),
+        ),
+        findsOneWidget,
       );
-      await tester.tap(find.text('保存'));
+      expect(
+        find.descendant(
+          of: find.byType(SegmentedButton<int>),
+          matching: find.text('账号'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('暂无已登录账号'), findsOneWidget);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(SegmentedButton<int>),
+          matching: find.text('账号'),
+        ),
+      );
       await tester.pumpAndSettle();
-      expect(find.text('我的课'), findsOneWidget);
-      await tester.tap(find.text('扫码与定时'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('直播 PPT 扫码'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('播放 PPT 并扫码'), findsOneWidget);
-      await tester.tap(find.text('关闭'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('课件与答题'));
-      await tester.pumpAndSettle();
-      expect(find.text('导入雨课堂课件 JSON'), findsOneWidget);
-      await tester.tap(find.text('课堂答题'));
-      await tester.pumpAndSettle();
-      expect(find.text('导入课程助手题目'), findsOneWidget);
-      expect(find.text('截取当前 PPT'), findsOneWidget);
-      await tester.tap(find.text('关闭'));
-      await tester.pumpAndSettle();
+      expect(find.text('暂无账号'), findsOneWidget);
+      expect(tester.takeException(), isNull);
       app.navigate(0);
       await tester.pumpAndSettle();
       await tester.tap(find.text('月历'));

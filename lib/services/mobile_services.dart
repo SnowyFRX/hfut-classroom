@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/services.dart';
 import 'credential_vault.dart';
 import 'process_tools.dart';
@@ -9,6 +10,78 @@ class MobileServices {
   static const channel = MethodChannel('com.hfut.live/platform');
   static final _sessions = <String, _MobileToolProcess>{};
   static int _sequence = 0;
+
+  static Future<void> updateBackgroundStatus({
+    required String title,
+    required String text,
+  }) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await channel.invokeMethod<void>('updateBackgroundStatus', {
+        'title': title,
+        'text': text,
+      });
+    } catch (_) {}
+  }
+
+  static Future<void> showAlertNotification({
+    required String title,
+    required String body,
+    int? id,
+  }) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await channel.invokeMethod<void>('showAlertNotification', {
+        if (id != null) 'id': id,
+        'title': title,
+        'body': body,
+      });
+    } catch (_) {}
+  }
+
+  static Future<({bool notificationGranted, bool ignoringBatteryOptimizations})>
+  getPermissionStatus() async {
+    if (!Platform.isAndroid) {
+      return (notificationGranted: true, ignoringBatteryOptimizations: true);
+    }
+    try {
+      final raw = await channel.invokeMethod<Map<Object?, Object?>>(
+        'getPermissionStatus',
+      );
+      return (
+        notificationGranted: raw?['notificationGranted'] == true,
+        ignoringBatteryOptimizations:
+            raw?['ignoringBatteryOptimizations'] == true,
+      );
+    } catch (_) {
+      return (notificationGranted: false, ignoringBatteryOptimizations: false);
+    }
+  }
+
+  static Future<void> openPermissionSettings(String target) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await channel.invokeMethod<void>('openPermissionSettings', {
+        'target': target,
+      });
+    } catch (_) {}
+  }
+
+  static Future<String> readCrashLog() async {
+    if (!Platform.isAndroid) return '';
+    try {
+      return (await channel.invokeMethod<String>('readCrashLog')) ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static Future<void> clearCrashLog() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await channel.invokeMethod<void>('clearCrashLog');
+    } catch (_) {}
+  }
 
   static void initialize() {
     ProcessTools.nativeStart = _start;

@@ -163,20 +163,23 @@ class ProcessTools {
     cancel.check();
     if (code != 0) throw const ApiToolException('无法读取媒体，请检查文件或回放地址是否有效。');
     final data = jsonMap(jsonDecode(out));
-    final video = jsonList(
-      data['streams'],
-    ).where((s) => s['codec_type'] == 'video').firstOrNull;
+    final streams = jsonList(data['streams']);
+    final video = streams
+        .where((s) => s['codec_type'] == 'video')
+        .firstOrNull;
+    final audioStream = streams
+        .where((s) => s['codec_type'] == 'audio')
+        .firstOrNull;
+    final format = jsonMap(data['format']);
     return {
-      'duration':
-          double.tryParse('${jsonMap(data['format'])['duration']}') ?? 0,
-      'hasAudio': jsonList(
-        data['streams'],
-      ).any((s) => s['codec_type'] == 'audio'),
+      'duration': double.tryParse('${format['duration']}') ?? 0,
+      'hasAudio': audioStream != null,
       'hasVideo': video != null,
+      'audioCodec': '${audioStream?['codec_name'] ?? ''}'.trim().toLowerCase(),
+      'size': int.tryParse('${format['size']}') ?? 0,
       'width': number(video?['width']),
       'height': number(video?['height']),
-      'startTime':
-          double.tryParse('${jsonMap(data['format'])['start_time']}') ?? 0.0,
+      'startTime': double.tryParse('${format['start_time']}') ?? 0.0,
     };
   }
 
@@ -284,6 +287,119 @@ class ProcessTools {
     }
   }
 
+  static Uri? relayAudioStreamUri(String source, {int? targetMb}) {
+    final uri = Uri.tryParse(source.trim());
+    if (uri == null ||
+        !['http', 'https'].contains(uri.scheme) ||
+        uri.host.isEmpty) {
+      return null;
+    }
+    final segments = uri.pathSegments;
+    if (segments.length != 3 ||
+        segments[0] != 'media' ||
+        !RegExp(r'^[a-f0-9]{32}$').hasMatch(segments[1]) ||
+        segments[2] != 'replay.mp4') {
+      return null;
+    }
+    return Uri(
+      scheme: uri.scheme,
+      host: uri.host,
+      port: uri.hasPort ? uri.port : null,
+      path: '/media/${segments[1]}/audio.mp3',
+      queryParameters: targetMb == null
+          ? null
+          : {'targetMb': '${targetMb.clamp(1, 2000)}'},
+    );
+  }
+
+  Future<bool> _downloadRelayAudioStream({
+    required Uri uri,
+    required String destination,
+    required Cancellation cancel,
+    Map<String, String> headers = const {},
+    void Function(double)? onProgress,
+  }) async {
+    cancel.check();
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15);
+    cancel.onCancel(() => client.close(force: true));
+    final partial =
+        '${p.withoutExtension(destination)}.part${p.extension(destination)}';
+    IOSink? sink;
+    try {
+      final request = await client.getUrl(uri);
+      headers.forEach(request.headers.set);
+      final response = await request.close();
+      cancel.check();
+
+      if (response.statusCode == HttpStatus.notFound) {
+        await response.drain<void>();
+        return false;
+      }
+      if (response.statusCode != HttpStatus.ok) {
+        final raw = await utf8.decodeStream(response);
+        String msg = '无法从中继下载音频流（HTTP ${response.statusCode}）。';
+        try {
+          final parsed = jsonDecode(raw);
+          if (parsed is Map && parsed['message'] is String) {
+            final serverMsg = (parsed['message'] as String).trim();
+            if (serverMsg.isNotEmpty) msg = serverMsg;
+          }
+        } catch (_) {}
+        throw ApiToolException(msg);
+      }
+
+      final estHeader = int.tryParse(
+        response.headers.value('x-estimated-bytes') ?? '',
+      );
+      final expected = response.contentLength > 0
+          ? response.contentLength
+          : (estHeader ?? 0);
+
+      await Directory(p.dirname(destination)).create(recursive: true);
+      final partFile = File(partial);
+      sink = partFile.openWrite();
+      var received = 0;
+
+      await for (final chunk in response) {
+        cancel.check();
+        sink.add(chunk);
+        received += chunk.length;
+        if (expected > 0) {
+          onProgress?.call((received / expected).clamp(0.0, 0.99));
+        }
+      }
+      await sink.flush();
+      await sink.close();
+      sink = null;
+      cancel.check();
+
+      if (received == 0 || !await partFile.exists()) {
+        throw const ApiToolException('中继返回了空音频流。');
+      }
+      await partFile.rename(destination);
+      onProgress?.call(1);
+      return true;
+    } on TaskCancelled {
+      rethrow;
+    } on ApiToolException {
+      rethrow;
+    } catch (e) {
+      throw ApiToolException('下载纯音频流失败：$e');
+    } finally {
+      try {
+        await sink?.close();
+      } catch (_) {}
+      client.close(force: true);
+      final partFile = File(partial);
+      if (await partFile.exists()) {
+        try {
+          await partFile.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
   Future<String> convert({
     required String source,
     required String destination,
@@ -293,12 +409,37 @@ class ProcessTools {
     void Function(double)? onProgress,
   }) async {
     cancel.check();
+    final isMp3Dest = p.extension(destination).toLowerCase() == '.mp3';
+    if (audio && isMp3Dest) {
+      final audioUri = relayAudioStreamUri(
+        source,
+        targetMb: settings.audioTargetMb,
+      );
+      if (audioUri != null &&
+          await _downloadRelayAudioStream(
+            uri: audioUri,
+            destination: destination,
+            cancel: cancel,
+            headers: headers,
+            onProgress: onProgress,
+          )) {
+        return destination;
+      }
+    }
     final info = await probe(source, cancel, headers: headers);
     if (audio && info['hasAudio'] != true) {
       throw const ApiToolException('这个画面没有音轨，请选择老师／PGM等有声音的通道。');
     }
     final duration = (info['duration'] as num).toDouble();
     final bitrate = targetBitrate(duration, settings.audioTargetMb);
+    final sourceSize = (info['size'] as num? ?? 0).toInt();
+    final canCopyMp3 =
+        audio &&
+        isMp3Dest &&
+        info['hasVideo'] != true &&
+        info['audioCodec'] == 'mp3' &&
+        sourceSize > 0 &&
+        sourceSize <= settings.audioTargetMb * 1024 * 1024;
     await Directory(p.dirname(destination)).create(recursive: true);
     final partial =
         '${p.withoutExtension(destination)}.part${p.extension(destination)}';
@@ -307,7 +448,13 @@ class ProcessTools {
       '-nostdin',
       '-y',
       ..._input(source, headers),
-      if (audio) ...[
+      if (canCopyMp3) ...[
+        '-vn',
+        '-map',
+        '0:a:0',
+        '-c:a',
+        'copy',
+      ] else if (audio) ...[
         '-vn',
         '-map',
         '0:a:0',

@@ -121,12 +121,14 @@ class PhoneLessonCard extends StatelessWidget {
   final Course course;
   final VoidCallback onTap;
   final bool showDate;
+  final Widget? leading;
   const PhoneLessonCard({
     super.key,
     required this.app,
     required this.course,
     required this.onTap,
     this.showDate = false,
+    this.leading,
   });
   @override
   Widget build(BuildContext context) {
@@ -151,6 +153,10 @@ class PhoneLessonCard extends StatelessWidget {
                       children: [
                         Row(
                           children: [
+                            if (leading != null) ...[
+                              leading!,
+                              const SizedBox(width: 4),
+                            ],
                             Expanded(
                               child: Text(
                                 course.subject,

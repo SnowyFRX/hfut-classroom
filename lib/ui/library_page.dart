@@ -2,15 +2,113 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../app_controller.dart';
 import '../models/course.dart';
+import 'batch_transcript_dialog.dart';
 import 'common.dart';
 import 'course_search.dart';
 import 'course_visibility.dart';
 import 'phone_ui.dart';
 
-class LibraryPage extends StatelessWidget {
+class LibraryPage extends StatefulWidget {
   final AppController app;
   final void Function(Course) onOpen;
   const LibraryPage({super.key, required this.app, required this.onOpen});
+
+  @override
+  State<LibraryPage> createState() => _LibraryPageState();
+}
+
+class _LibraryPageState extends State<LibraryPage> {
+  bool _selecting = false;
+  bool _submitting = false;
+  final Set<String> _selectedIds = {};
+
+  AppController get app => widget.app;
+
+  void _toggleSelection(String id) {
+    setState(() {
+      if (!_selectedIds.add(id)) _selectedIds.remove(id);
+    });
+  }
+
+  void _exitSelection() {
+    setState(() {
+      _selecting = false;
+      _selectedIds.clear();
+    });
+  }
+
+  Future<void> _submitBatch(List<Course> visibleCourses) async {
+    final chosen =
+        visibleCourses.where((c) => _selectedIds.contains(c.id)).toList();
+    if (chosen.isEmpty || _submitting) return;
+    try {
+      final res = await runBatchCourseTranscript(
+        context,
+        app,
+        chosen,
+        onSubmitting: () {
+          if (mounted) setState(() => _submitting = true);
+        },
+      );
+      if (res != null && mounted) {
+        _exitSelection();
+      }
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  Widget _buildBatchBar(List<Course> courses) {
+    final visibleIds = courses.map((c) => c.id).toSet();
+    final selectedCount =
+        _selectedIds.where((id) => visibleIds.contains(id)).length;
+    final allSelected =
+        courses.isNotEmpty && selectedCount == courses.length;
+
+    return ToolbarSurface(
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(
+            '已选 $selectedCount 节',
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+          TextButton(
+            onPressed: _submitting || courses.isEmpty
+                ? null
+                : () => setState(() {
+                    if (allSelected) {
+                      _selectedIds.removeAll(visibleIds);
+                    } else {
+                      _selectedIds.addAll(visibleIds);
+                    }
+                  }),
+            child: Text(allSelected ? '清空' : '全选'),
+          ),
+          FilledButton.icon(
+            onPressed: selectedCount == 0 || _submitting
+                ? null
+                : () => guarded(context, () => _submitBatch(courses)),
+            icon: _submitting
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.subtitles_outlined, size: 17),
+            label: Text(_submitting ? '提交中…' : '转文字（立即/定时）'),
+          ),
+          TextButton(
+            onPressed: _submitting ? null : _exitSelection,
+            child: const Text('退出'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final all = app.visibleCourses.where((c) => c.status == 3).toList();
@@ -63,33 +161,39 @@ class LibraryPage extends StatelessWidget {
                   ],
                 ),
                 Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          chosen.isEmpty ? '${courses.length} 节历史课堂' : chosen,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: _selecting
+                      ? _buildBatchBar(courses)
+                      : Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              chosen.isEmpty ? '${courses.length} 节历史课堂' : chosen,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                            if (chosen.isNotEmpty || query.isNotEmpty)
+                              TextButton(
+                                onPressed: () =>
+                                    app.filterLibrary(query: '', subject: ''),
+                                child: const Text('清除筛选'),
+                              ),
+                            if (courses.isNotEmpty)
+                              OutlinedButton.icon(
+                                onPressed: () => setState(() => _selecting = true),
+                                icon: const Icon(Icons.checklist, size: 17),
+                                label: const Text('批量转文字'),
+                              ),
+                            TextButton.icon(
+                              onPressed: () => app.navigate(6),
+                              icon: const Icon(Icons.schedule, size: 17),
+                              label: const Text('周期定时'),
+                            ),
+                          ],
                         ),
-                      ),
-                      if (chosen.isNotEmpty || query.isNotEmpty)
-                        TextButton(
-                          onPressed: () =>
-                              app.filterLibrary(query: '', subject: ''),
-                          child: const Text('清除筛选'),
-                        )
-                      else
-                        Text(
-                          '最近上课',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: context.palette.mutedText,
-                          ),
-                        ),
-                    ],
-                  ),
                 ),
               ],
             ),
@@ -106,12 +210,23 @@ class LibraryPage extends StatelessWidget {
           else
             SliverList.builder(
               itemCount: courses.length,
-              itemBuilder: (context, i) => PhoneLessonCard(
-                app: app,
-                course: courses[i],
-                showDate: true,
-                onTap: () => onOpen(courses[i]),
-              ),
+              itemBuilder: (context, i) {
+                final course = courses[i];
+                return PhoneLessonCard(
+                  app: app,
+                  course: course,
+                  showDate: true,
+                  leading: _selecting
+                      ? Checkbox(
+                          value: _selectedIds.contains(course.id),
+                          onChanged: (_) => _toggleSelection(course.id),
+                        )
+                      : null,
+                  onTap: () => _selecting
+                      ? _toggleSelection(course.id)
+                      : widget.onOpen(course),
+                );
+              },
             ),
         ],
       );
@@ -159,29 +274,45 @@ class LibraryPage extends StatelessWidget {
           ),
         ),
         SizedBox(height: 16),
-        ToolbarSurface(
-          child: Row(
-            children: [
-              Text(
-                '${courses.length} 节历史课堂',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-              ),
-              Spacer(),
-              if (query.isNotEmpty || chosen.isNotEmpty)
-                TextButton(
-                  onPressed: () => app.filterLibrary(query: '', subject: ''),
-                  child: Text('清除筛选'),
+        if (_selecting)
+          _buildBatchBar(courses)
+        else
+          ToolbarSurface(
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '${courses.length} 节历史课堂',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                 ),
-              Text(
-                '按时间从近到远',
-                style: TextStyle(
-                  color: context.palette.mutedText,
-                  fontSize: 12,
+                if (query.isNotEmpty || chosen.isNotEmpty)
+                  TextButton(
+                    onPressed: () => app.filterLibrary(query: '', subject: ''),
+                    child: Text('清除筛选'),
+                  ),
+                Text(
+                  '按时间从近到远',
+                  style: TextStyle(
+                    color: context.palette.mutedText,
+                    fontSize: 12,
+                  ),
                 ),
-              ),
-            ],
+                if (courses.isNotEmpty)
+                  OutlinedButton.icon(
+                    onPressed: () => setState(() => _selecting = true),
+                    icon: const Icon(Icons.checklist, size: 17),
+                    label: const Text('批量转文字'),
+                  ),
+                TextButton.icon(
+                  onPressed: () => app.navigate(6),
+                  icon: const Icon(Icons.schedule, size: 17),
+                  label: const Text('周期定时'),
+                ),
+              ],
+            ),
           ),
-        ),
         SizedBox(height: 10),
         Expanded(
           child: courses.isEmpty
@@ -207,6 +338,12 @@ class LibraryPage extends StatelessWidget {
                     itemBuilder: (context, i) {
                       final course = courses[i];
                       return CourseListRow(
+                        leading: _selecting
+                            ? Checkbox(
+                                value: _selectedIds.contains(course.id),
+                                onChanged: (_) => _toggleSelection(course.id),
+                              )
+                            : null,
                         title:
                             '${app.courseVisibility.isHidden(course) ? '已隐藏 · ' : ''}${course.subject}',
                         subtitle: '${course.teacher} · ${course.classroom}',
@@ -230,7 +367,9 @@ class LibraryPage extends StatelessWidget {
                                 ),
                               ),
                         actions: CourseVisibilityMenu(app: app, course: course),
-                        onTap: () => onOpen(course),
+                        onTap: () => _selecting
+                            ? _toggleSelection(course.id)
+                            : widget.onOpen(course),
                       );
                     },
                   ),
@@ -238,7 +377,7 @@ class LibraryPage extends StatelessWidget {
         ),
         SizedBox(height: 12),
         Text(
-          '点击课堂查看录像、下载和转写。录像发布情况以课堂详情为准。',
+          '点击课堂查看录像、下载和转写；可点「批量转文字」多选或定时预约。录像发布情况以课堂详情为准。',
           style: TextStyle(color: context.palette.mutedText, fontSize: 11),
         ),
       ],

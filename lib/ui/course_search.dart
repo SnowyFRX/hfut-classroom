@@ -64,6 +64,7 @@ class CourseListRow extends StatelessWidget {
   final String subtitle;
   final String date;
   final String time;
+  final Widget? leading;
   final Widget? badge;
   final VoidCallback onTap;
   const CourseListRow({
@@ -73,6 +74,7 @@ class CourseListRow extends StatelessWidget {
     required this.date,
     required this.time,
     required this.onTap,
+    this.leading,
     this.actions,
     this.badge,
   });
@@ -92,6 +94,7 @@ class CourseListRow extends StatelessWidget {
               children: [
                 Row(
                   children: [
+                    if (leading != null) ...[leading!, const SizedBox(width: 6)],
                     Expanded(
                       child: Text(
                         title,
@@ -143,6 +146,7 @@ class CourseListRow extends StatelessWidget {
           padding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           child: Row(
             children: [
+              if (leading != null) ...[leading!, const SizedBox(width: 10)],
               SizedBox(
                 width: 100,
                 child: Column(

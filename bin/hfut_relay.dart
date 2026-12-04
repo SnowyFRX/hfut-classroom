@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:args/args.dart';
 import 'package:hfut_live/cli/store.dart';
+import 'package:hfut_live/models/settings.dart';
 import 'package:hfut_live/relay/server.dart';
 import 'package:hfut_live/services/hfut_api.dart';
 
@@ -25,10 +26,11 @@ Future<void> main(List<String> args) async {
       stdout.writeln(parser.usage);
       return;
     }
-    final origin = Uri.tryParse(input['public-url'] as String? ?? '');
+    final origin = relayOrigin(input['public-url'] as String? ?? '');
     final directory = input['data-dir'] as String?;
     final port = int.tryParse(input['port'] as String);
     final ownerKey = Platform.environment['HFUT_RELAY_OWNER_KEY'] ?? '';
+    final accessKey = Platform.environment['HFUT_RELAY_ACCESS_KEY'] ?? '';
     if (input['export-credential'] case final String name) {
       if (stdout.hasTerminal || directory == null || directory.isEmpty) {
         stderr.writeln('请指定 --data-dir 并通过管道直接交给 systemd-creds。');
@@ -49,19 +51,13 @@ Future<void> main(List<String> args) async {
     if (directory == null ||
         directory.isEmpty ||
         origin == null ||
-        origin.scheme != 'https' ||
-        origin.host.isEmpty ||
-        origin.userInfo.isNotEmpty ||
-        (origin.path.isNotEmpty && origin.path != '/') ||
-        origin.hasQuery ||
-        origin.hasFragment ||
         port == null ||
         port < 1024 ||
         port > 65535 ||
         ownerKey.length < 32 ||
         ownerKey.startsWith('CHANGE_ME')) {
       stderr.writeln(
-        '请指定 --data-dir、--public-url HTTPS 域名以及至少 32 字符的 HFUT_RELAY_OWNER_KEY。',
+        '请指定 --data-dir、有效的 --public-url（HTTPS 或回环 http://127.0.0.1:端口）以及至少 32 字符的 HFUT_RELAY_OWNER_KEY。',
       );
       exitCode = 2;
       return;
@@ -87,6 +83,7 @@ Future<void> main(List<String> args) async {
       store: store,
       origin: origin,
       ownerKey: ownerKey,
+      accessKey: accessKey,
       readSecret: readSecret,
       mediaHosts: (input['media-hosts'] as String)
           .split(',')

@@ -1,8 +1,14 @@
 package com.hfut.live
 
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -81,6 +87,97 @@ class AndroidServices(private val activity: Activity, messenger: BinaryMessenger
                         if (Build.VERSION.SDK_INT >= 26) activity.startForegroundService(intent)
                         else activity.startService(intent)
                     } else activity.stopService(intent)
+                    result.success(null)
+                }
+                "updateBackgroundStatus" -> {
+                    if (ClassroomTaskService.isServiceRunning) {
+                        ClassroomTaskService.ensureChannels(activity)
+                        val title = call.argument<String>("title") ?: "工大课堂直播姬"
+                        val text = call.argument<String>("text") ?: "后台任务运行中"
+                        val manager = activity.getSystemService(NotificationManager::class.java)
+                        manager.notify(
+                            ClassroomTaskService.FOREGROUND_ID,
+                            ClassroomTaskService.buildOngoingNotification(activity, title, text),
+                        )
+                    }
+                    result.success(null)
+                }
+                "showAlertNotification" -> {
+                    ClassroomTaskService.ensureChannels(activity)
+                    val id = call.argument<Int>("id") ?: ((System.currentTimeMillis() % 100000).toInt() + 1000)
+                    val title = call.argument<String>("title") ?: "工大课堂直播姬"
+                    val body = call.argument<String>("body") ?: ""
+                    val launch = PendingIntent.getActivity(
+                        activity,
+                        id,
+                        Intent(activity, MainActivity::class.java),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    )
+                    val builder = if (Build.VERSION.SDK_INT >= 26) {
+                        Notification.Builder(activity, ClassroomTaskService.CHANNEL_ALERTS)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        Notification.Builder(activity).setPriority(Notification.PRIORITY_HIGH)
+                    }
+                    val notification = builder
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setContentTitle(title)
+                        .setContentText(body)
+                        .setStyle(Notification.BigTextStyle().bigText(body))
+                        .setContentIntent(launch)
+                        .setAutoCancel(true)
+                        .build()
+                    activity.getSystemService(NotificationManager::class.java).notify(id, notification)
+                    result.success(null)
+                }
+                "getPermissionStatus" -> {
+                    val notifGranted = if (Build.VERSION.SDK_INT >= 33) {
+                        activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    } else {
+                        true
+                    }
+                    val pm = activity.getSystemService(PowerManager::class.java)
+                    val ignoringBattery = if (Build.VERSION.SDK_INT >= 23) {
+                        pm.isIgnoringBatteryOptimizations(activity.packageName)
+                    } else {
+                        true
+                    }
+                    result.success(
+                        mapOf(
+                            "notificationGranted" to notifGranted,
+                            "ignoringBatteryOptimizations" to ignoringBattery,
+                        )
+                    )
+                }
+                "openPermissionSettings" -> {
+                    val target = call.argument<String>("target") ?: "notification"
+                    when (target) {
+                        "battery" -> {
+                            try {
+                                activity.startActivity(
+                                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                        .setData(Uri.parse("package:${activity.packageName}"))
+                                )
+                            } catch (_: Exception) {
+                                activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            }
+                        }
+                        else -> {
+                            val intent = if (Build.VERSION.SDK_INT >= 26) {
+                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                            } else {
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                    .setData(Uri.parse("package:${activity.packageName}"))
+                            }
+                            activity.startActivity(intent)
+                        }
+                    }
+                    result.success(null)
+                }
+                "readCrashLog" -> result.success(CrashHandler.readLog(activity))
+                "clearCrashLog" -> {
+                    CrashHandler.clearLog(activity)
                     result.success(null)
                 }
                 "openFile" -> {
@@ -177,7 +274,6 @@ class AndroidServices(private val activity: Activity, messenger: BinaryMessenger
         closed = true
         sessions.values.forEach { FFmpegKit.cancel(it) }
         sessions.clear()
-        activity.stopService(Intent(activity, ClassroomTaskService::class.java))
         channel.setMethodCallHandler(null)
     }
 }

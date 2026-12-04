@@ -1,8 +1,12 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hfut_live/app_controller.dart';
+import 'package:hfut_live/course_helper/api/api_service.dart';
+import 'package:hfut_live/course_helper/course_helper_bootstrap.dart';
 import 'package:hfut_live/main.dart';
 import 'package:hfut_live/models/job.dart';
 import 'package:hfut_live/models/course.dart';
@@ -19,12 +23,20 @@ void main() {
       final root = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('hfut-phone-'),
       ))!;
+      SharedPreferences.setMockInitialValues({});
+      const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        pathChannel,
+        (_) async => root.path,
+      );
       final app = AppController(
         MemoryStorage(root),
         AppSettings(downloadDirectory: root.path),
         demo: true,
       );
       await tester.runAsync(app.initialize);
+      courseHelperApiInitializer = ApiService.initialize;
+      await tester.runAsync(initializeCourseHelper);
       app.jobs.jobs.add(
         MediaJob(
           id: 'mobile-ui',
@@ -43,13 +55,19 @@ void main() {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(360, 800);
       addTearDown(() async {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          pathChannel,
+          null,
+        );
         tester.view.resetPhysicalSize();
         tester.view.resetDevicePixelRatio();
         tester.view.resetViewInsets();
-        app.qr.close();
+        app.autoSign.close();
         app.api.close();
         app.dispose();
-        await root.delete(recursive: true);
+        try {
+          await root.delete(recursive: true);
+        } catch (_) {}
       });
       await tester.pumpWidget(ClassroomApp(controller: app));
       await tester.pumpAndSettle();

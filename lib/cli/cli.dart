@@ -4,9 +4,13 @@ import 'dart:io';
 import 'package:args/args.dart';
 import 'package:path/path.dart' as p;
 import '../models/course.dart';
+import '../models/settings.dart';
 import '../services/hfut_api.dart';
 import '../services/process_tools.dart';
+import 'agent_cli.dart';
+import 'helper_cli.dart';
 import 'jobs.dart';
+import 'relay_cli.dart';
 import 'store.dart';
 
 class CliFailure implements Exception {
@@ -35,6 +39,13 @@ ArgParser cliParser() {
     'token-stdin',
     'api-key-stdin',
     'resubmit',
+    'all-accounts',
+    'auto-sign',
+    'auto-submit',
+    'confirm-billing',
+    'relay-token-stdin',
+    'relay-access-key-stdin',
+    'network-secret-stdin',
   ]) {
     parser.addFlag(name, negatable: false);
   }
@@ -72,6 +83,50 @@ ArgParser cliParser() {
     'title',
     'input',
     'summary-id',
+    'platform',
+    'server',
+    'course-id',
+    'class-id',
+    'cpi',
+    'lesson-id',
+    'content',
+    'uid',
+    'interval',
+    'duration',
+    'delay',
+    'mode',
+    'relay-url',
+    'since',
+    'categories',
+    'enabled',
+    'prompt',
+    'base-url',
+    'model',
+    'auto-answer-submit',
+    'auto-sign-submit',
+    'auto-analyze',
+    'push-anomalies',
+    'max-steps',
+    'error',
+    'source',
+    'template-id',
+    'id',
+    'category',
+    'description',
+    'cron',
+    'run-at',
+    'auto-summarize',
+    'peer-url',
+    'network-name',
+    'virtual-ip',
+    'target-ip',
+    'target-port',
+    'local-port',
+    'frp-server',
+    'frp-port',
+    'remote-port',
+    'role',
+    'rpc-port',
   ]) {
     parser.addOption(name);
   }
@@ -111,6 +166,63 @@ const commandHelp = <String, String>{
       '--session-id ID --input FILE|- [--title TEXT]；保存 Agent 生成的 Markdown',
   'summary list': '[--session-id ID --query TEXT --limit 100]',
   'summary show': '--summary-id ID',
+  'helper accounts list': '列出学习通/雨课堂账号（脱敏，不含 Cookie/密码）',
+  'helper accounts remove': '--uid UID [--platform chaoxing|rainClassroom]；删除账号及 Cookie',
+  'helper login qr':
+      '--platform chaoxing|rainClassroom [--server yuketang|pro|changjiang|huanghe --output qr.png --wait --timeout 180]',
+  'helper courses list': '[--platform all|chaoxing|rainClassroom]；列出课程（含雨课堂正在上课状态）',
+  'helper activities list': '--course-id ID --class-id ID --cpi ID；列出学习通课程活动',
+  'helper sign qr': '(--content URL | --file IMAGE_PATH) [--all-accounts]；解析并执行学习通/雨课堂签到',
+  'helper scan-watch':
+      '--session-id ID [--source-id ID --interval 15 --duration 3600 --auto-sign --all-accounts]；定时截取 PPT 通道帧扫签到码',
+  'helper auto-answer':
+      '--platform rainClassroom|chaoxing [--lesson-id ID | --course-id ID --class-id ID --cpi ID] [--delay 15 --duration 3600 --auto-submit]',
+  'relay mode':
+      '[--mode direct|relay|p2p|external --relay-url URL --relay-token-stdin --relay-access-key-stdin]；查看或切换直连/中继/P2P打洞模式',
+  'relay status': '[--relay-url URL]；检查当前连接模式及中继 /healthz 连通性',
+  'relay pair': '[--relay-url URL --output pair_qr.png --wait --timeout 180]；配对中继设备',
+  'relay p2p-config':
+      '[--role host|client --peer-url URL --network-name NAME --network-secret-stdin --virtual-ip IP --target-ip IP --target-port PORT --local-port PORT --rpc-port PORT]；配置并生成 EasyTier --no-tun 配置文件',
+  'relay p2p-status': '[--rpc-port 15889]；查询当前 EasyTier P2P 打洞或中转对端状态',
+  'relay frp-config':
+      '[--frp-server HOST --frp-port 7000 --local-port 8765 --remote-port 18765]；配置并生成 frpc 公网代理发布文件（Token 可通过 HFUT_FRP_TOKEN 传入）',
+  'relay jobs list': '[--relay-url HTTPS_URL]；查询远端 Linux 中继后台任务',
+  'relay jobs status': '--job-id ID [--relay-url HTTPS_URL]；查询远端中继任务状态',
+  'relay jobs submit':
+      '--session-id ID --source-id ID --kind video|audio|transcript|scan|answer|auto_scan|auto_answer [--request-id ID --confirm-billing --relay-url HTTPS_URL]',
+  'relay jobs cancel': '--job-id ID [--relay-url HTTPS_URL]；取消远端中继任务',
+  'relay helper accounts': '[--relay-url HTTPS_URL]；通过中继远程查看课程助手账号',
+  'relay helper courses':
+      '[--platform all|chaoxing|rainClassroom --relay-url HTTPS_URL]；通过中继远程查看课程',
+  'relay helper sign-qr':
+      '(--content URL | --file IMAGE_PATH) [--all-accounts --relay-url HTTPS_URL]；通过中继远程执行扫码签到',
+  'relay notifications list':
+      '[--since N --categories csv --limit N --relay-url HTTPS_URL]；拉取中继消息推送',
+  'relay notifications prefs':
+      '[--categories csv --enabled true|false --relay-url HTTPS_URL]；查看或更新中继推送偏好',
+  'relay notifications test': '[--relay-url HTTPS_URL]；向当前设备发送一条中继测试推送',
+  'agent config':
+      '[--base-url URL --model NAME --enabled true|false --auto-answer-submit true|false --auto-sign-submit true|false --auto-analyze true|false --push-anomalies true|false --max-steps N --api-key-stdin --relay-url URL]；查看或更新内置 Agent 配置（不输出明文 Key）',
+  'agent run':
+      '[--prompt TEXT --file PATH --template-id ID --session-id ID --course TEXT --relay-url URL]；调用内置 Agent 执行对话与工具调用（支持附件、模板渲染与多会话）',
+  'agent analyze':
+      '--session-id ID [--course TEXT --relay-url URL]；触发课后/转写分析并保存总结',
+  'agent event':
+      '--kind quiz|homework|lesson_ended|anomaly|sign [--platform ... --title ... --content ... --session-id ... --course ... --course-id ... --class-id ... --cpi ... --lesson-id ... --source ... --error ... --all-accounts --relay-url URL]；手动或脚本触发 Agent 回调事件',
+  'agent runs': '[--limit 20 --relay-url URL]；列出最近 Agent 运行记录与工具轨迹',
+  'agent templates list': '[--relay-url URL]；列出所有内置与自定义提示词模板',
+  'agent templates save':
+      '--title NAME --content TEXT [--category TEXT --description TEXT --id ID --relay-url URL]；保存或更新提示词模板',
+  'agent templates delete':
+      '--id ID [--relay-url URL]；删除自定义提示词模板（或恢复内置模板默认内容）',
+  'agent schedules list': '[--relay-url URL]；列出所有定时任务',
+  'agent schedules add':
+      '--title NAME --kind transcribe|agent_prompt|auto_scan [--cron "0 21 * * 1-5" | --run-at ISO] [--course TEXT --session-id ID --channel auto|ppt|teacher --template-id ID --prompt TEXT --auto-summarize true|false --relay-url URL]；新增定时任务',
+  'agent schedules toggle':
+      '--id ID --enabled true|false [--relay-url URL]；启用或停用定时任务',
+  'agent schedules run':
+      '--id ID [--relay-url URL]；立即触发执行一次定时任务（含定时转文字 ASR）',
+  'agent schedules delete': '--id ID [--relay-url URL]；删除定时任务',
 };
 
 Future<int> runCli(List<String> arguments) async {
@@ -241,13 +353,41 @@ class CliContext {
   final ArgResults args;
   final AgentStore store;
   final HfutApi api;
+  final bool usingRelay;
+  final String relayBase;
   bool _authenticated = false;
   bool _authLocked = false;
-  CliContext(this.args, this.store, this.api);
+  CliContext(
+    this.args,
+    this.store,
+    this.api, {
+    this.usingRelay = false,
+    this.relayBase = '',
+  });
   static Future<CliContext> create(ArgResults args) async {
     final store = AgentStore(args['data-dir'] as String?);
     await store.initialize();
-    return CliContext(args, store, HfutApi(await store.settings()));
+    final settings = await store.settings();
+    final relayArg = (args['relay-url'] as String? ?? '').trim();
+    if (relayArg.isNotEmpty) {
+      settings.external = false;
+      settings.relayMode = RelayConnectionMode.relayHttps;
+      settings.relayBase = relayArg;
+    }
+    var accessKey = (Platform.environment['RELAY_ACCESS_KEY'] ?? '').trim();
+    if (accessKey.isEmpty) {
+      try {
+        accessKey = (await store.secret('relay_access_key')).trim();
+      } catch (_) {}
+    }
+    final api = HfutApi(settings)..setRelayAccessKey(accessKey);
+    return CliContext(
+      args,
+      store,
+      api,
+      usingRelay: settings.usingRelay,
+      relayBase: settings.effectiveRelayBase,
+    );
   }
 
   Future<void> authenticate() async {
@@ -420,6 +560,18 @@ class CliContext {
   }
 
   Future<dynamic> dispatch(String command) async {
+    if (command.startsWith('agent ')) {
+      return AgentCli(this).dispatch(command);
+    }
+    if (command.startsWith('helper ')) {
+      return HelperCli(this).dispatch(command);
+    }
+    if (command.startsWith('relay ')) {
+      return RelayCli(this).dispatch(command);
+    }
+    if (usingRelay && !command.startsWith('auth ')) {
+      stderr.writeln('[relay] 当前处于中继代理模式: $relayBase');
+    }
     if (command.startsWith('auth ') && !_authLocked) {
       return store.locked('auth', () async {
         _authLocked = true;
@@ -437,7 +589,12 @@ class CliContext {
           return {'authenticated': false, 'reason': 'missing_session'};
         }
         await authenticate();
-        return {'authenticated': true, 'dataDirectory': store.root.path};
+        return {
+          'authenticated': true,
+          'dataDirectory': store.root.path,
+          'connectionMode': usingRelay ? 'relay' : 'direct',
+          if (usingRelay) 'relayBase': relayBase,
+        };
       case 'auth challenge':
         final challenge = await api.prepareLogin();
         await store.saveChallenge(await api.exportLoginChallenge());

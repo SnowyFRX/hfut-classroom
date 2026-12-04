@@ -11,12 +11,19 @@ android {
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 
     kotlinOptions {
         jvmTarget = JavaVersion.VERSION_17.toString()
+    }
+
+    packaging {
+        jniLibs {
+            pickFirsts += setOf("**/libc++_shared.so", "**/liblocSDK8b.so")
+        }
     }
 
     defaultConfig {
@@ -28,6 +35,8 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["baiduMapApiKey"] =
+            (project.findProperty("baiduMapApiKey") as String?) ?: ""
     }
 
     buildTypes {
@@ -44,6 +53,7 @@ flutter {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     implementation("com.antonkarpenko:ffmpeg-kit-full:2.2.3")
     implementation("androidx.core:core-ktx:1.15.0")
 }
