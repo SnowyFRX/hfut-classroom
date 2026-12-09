@@ -61,6 +61,9 @@ include(flutter/generated_plugins.cmake)
 # native texture tasks to the originating window when multiple engines exist.
 include(media_kit_patch/patch.cmake)
 
+# webview_all_windows 1.5.2 crashes when a window that hosted a webview closes.
+include(webview_patch/patch.cmake)
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can
