@@ -1,4 +1,4 @@
-Third-party components
+﻿Third-party components
 
 Flutter and Dart:
   https://github.com/flutter/flutter
@@ -26,6 +26,11 @@ FFmpeg and FFprobe 8.1.1-full_build-www.gyan.dev:
 cloudflared 2026.5.2:
   Apache 2.0 license included.
   https://github.com/cloudflare/cloudflared/tree/2026.5.2
+
+EasyTier 2.6.4 (bin/easytier-core.exe, bin/easytier-cli.exe, bin/Packet.dll):
+  LGPL-3.0 license. Unmodified binaries from the official Windows x86_64 release.
+  https://github.com/EasyTier/EasyTier/releases/tag/v2.6.4
+  Packet.dll is redistributed as shipped in that release.
 
 Microsoft Visual C++ x64 runtime 14.44.35112:
   Redistributable runtime DLLs copied from Microsoft.VC143.CRT.

@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 
 import '../services/relay_push.dart';
 import 'common.dart';
+import '../services/campus_time.dart';
 
 /// 独立可嵌入的中继消息推送设置与历史记录面板
 class RelayPushSection extends StatefulWidget {
@@ -303,7 +304,7 @@ class _RelayPushSectionState extends State<RelayPushSection> {
                             final msg = history[index];
                             final timeText = DateFormat(
                               'MM-dd HH:mm:ss',
-                            ).format(msg.at.toLocal());
+                            ).format(toCampus(msg.at));
                             return ListTile(
                               dense: true,
                               title: Row(

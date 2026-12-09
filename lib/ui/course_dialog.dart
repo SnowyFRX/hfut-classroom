@@ -13,6 +13,7 @@ import 'course_visibility.dart';
 import 'live_schedule_dialog.dart';
 import 'relay_dialogs.dart';
 import 'phone_ui.dart';
+import '../services/campus_time.dart';
 
 Future<void> startMediaJob(
   BuildContext context,
@@ -56,7 +57,7 @@ Future<void> startMediaJob(
         context,
         scheduledAt == null
             ? '任务已加入 Linux 中继队列'
-            : '已加入中继定时队列（${DateFormat('MM-dd HH:mm').format(scheduledAt.toLocal())}）',
+            : '已加入中继定时队列（${DateFormat('MM-dd HH:mm').format(toCampus(scheduledAt))}）',
       );
     }
     return;
@@ -74,7 +75,7 @@ Future<void> startMediaJob(
     if (scheduledAt != null) {
       toast(
         context,
-        '已加入定时转写队列（${DateFormat('MM-dd HH:mm').format(scheduledAt.toLocal())}）',
+        '已加入定时转写队列（${DateFormat('MM-dd HH:mm').format(toCampus(scheduledAt))}）',
       );
     } else {
       toast(
@@ -436,7 +437,7 @@ class _CourseDialogState extends State<CourseDialog> {
                     !widget.app.demo &&
                     course.start != null &&
                     (course.end ?? course.start!.add(const Duration(hours: 2)))
-                        .isAfter(DateTime.now()))
+                        .isAfter(campusNow()))
                   OutlinedButton.icon(
                     onPressed: () =>
                         scheduleCourse(context, widget.app, course, selected),

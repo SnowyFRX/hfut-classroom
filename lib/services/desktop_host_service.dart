@@ -52,7 +52,8 @@ class DesktopRelayHostService extends ChangeNotifier {
     this.onHostStateChanged,
   });
 
-  bool get supported => Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+  bool get supported =>
+      Platform.isWindows || Platform.isLinux || Platform.isMacOS;
   bool get busy => _busy;
   bool get running => _server?.running == true;
   int get listeningPort => _server?.listeningPort ?? 0;
@@ -105,12 +106,11 @@ class DesktopRelayHostService extends ChangeNotifier {
       });
       final hostApi = HfutApi(hostApiSettings);
       final sessionToken = (await storage.secret('session_token')).trim();
-      final fallbackToken =
-          sessionToken.isNotEmpty
-              ? sessionToken
-              : (mainApi?.settings.usingRelay == false
-                    ? (mainApi?.sessionToken ?? '')
-                    : '');
+      final fallbackToken = sessionToken.isNotEmpty
+          ? sessionToken
+          : (mainApi?.settings.usingRelay == false
+                ? (mainApi?.sessionToken ?? '')
+                : '');
       if (fallbackToken.isNotEmpty) {
         try {
           await hostApi.restoreToken(fallbackToken);
@@ -183,8 +183,7 @@ class DesktopRelayHostService extends ChangeNotifier {
         );
       }
 
-      if (settings.hostFrpEnabled &&
-          settings.hostFrpServer.trim().isNotEmpty) {
+      if (settings.hostFrpEnabled && settings.hostFrpServer.trim().isNotEmpty) {
         final frpc = FrpcTunnelManager(
           stateDir: storage.root.path,
           instanceTag: 'frpc-host',
@@ -289,10 +288,7 @@ class DesktopRelayHostService extends ChangeNotifier {
 
     try {
       final prefs = StorageManager.prefs;
-      for (final pType in [
-        PlatformType.chaoxing,
-        PlatformType.rainClassroom,
-      ]) {
+      for (final pType in [PlatformType.chaoxing, PlatformType.rainClassroom]) {
         final accounts = AccountManager.getAccountsForPlatform(pType);
         final activeUid = AccountManager.getSessionIdForPlatform(pType);
         final hPlatform = pType == PlatformType.chaoxing
@@ -423,6 +419,13 @@ class DesktopRelayHostService extends ChangeNotifier {
         }
       }
     } catch (_) {}
+  }
+
+  /// 签发配对码使用的一次性邀请 Token（15 分钟内未使用即作废）
+  String? issueInviteToken() {
+    final srv = _server;
+    if (srv == null || !srv.running) return null;
+    return srv.issueInviteToken();
   }
 
   /// 直接在本机签发一个可粘贴使用的设备 Token

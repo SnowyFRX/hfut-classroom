@@ -13,6 +13,8 @@ import '../services/mobile_services.dart';
 import '../services/platform_support.dart';
 import 'common.dart';
 import 'desktop_host_section.dart';
+import 'pair_code_dialogs.dart';
+import '../services/quick_connect.dart';
 import 'relay_dialogs.dart';
 import 'relay_push_section.dart';
 import 'appearance_section.dart';
@@ -183,6 +185,26 @@ class _SettingsPageState extends State<SettingsPage> {
     });
   }
 
+  /// 配对码连接会直接改写设置，完成后把表单同步为最新值
+  void _reloadFromSettings() {
+    final s = widget.app.settings;
+    final values = s.toJson();
+    setState(() {
+      _netMode = s.relayMode;
+      external = s.external;
+      hostAutoStart = s.hostAutoStart;
+      hostP2pEnabled = s.hostP2pEnabled;
+      hostFrpEnabled = s.hostFrpEnabled;
+      lastSettings = s;
+      for (final entry in fields.entries) {
+        if (values.containsKey(entry.key)) {
+          entry.value.text = '${values[entry.key]}';
+        }
+      }
+    });
+    _loadSecrets();
+  }
+
   Future<void> _scanHostQrPair() async {
     final raw = await Navigator.of(context).push<String>(
       MaterialPageRoute(
@@ -221,17 +243,10 @@ class _SettingsPageState extends State<SettingsPage> {
       if (uri != null &&
           (uri.scheme == 'https' || uri.scheme == 'http') &&
           RegExp(r'^/pair/[a-f0-9]{32}$').hasMatch(uri.path)) {
-        toast(
-          context,
-          '检测到中继网页审批链接，请使用浏览器打开并输入主机管理密钥完成批准',
-        );
+        toast(context, '检测到中继网页审批链接，请使用浏览器打开并输入主机管理密钥完成批准');
         return;
       }
-      toast(
-        context,
-        '未识别到有效的配对二维码或连接口令（应以 hfut-relay://v1/ 开头）',
-        error: true,
-      );
+      toast(context, '未识别到有效的配对二维码或连接口令（应以 hfut-relay://v1/ 开头）', error: true);
       return;
     }
 
@@ -289,10 +304,7 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       await widget.app.connectRelay(bundle.deviceToken, origin);
       if (!mounted) return;
-      toast(
-        context,
-        fromQr ? '扫码配对成功！已自动保存配置并连接中继主机' : '配对成功！已自动保存配置并连接中继主机',
-      );
+      toast(context, fromQr ? '扫码配对成功！已自动保存配置并连接中继主机' : '配对成功！已自动保存配置并连接中继主机');
     } catch (e) {
       await widget.app.storage.setSecret('relay_token', bundle.deviceToken);
       if (!mounted) return;
@@ -539,22 +551,55 @@ class _SettingsPageState extends State<SettingsPage> {
             ]),
             section('连接学校平台', Icons.lan_outlined, [
               SettingGuideCard(
-                icon: Icons.qr_code_scanner,
-                title: '快速配对桌面主机 / 中继（推荐）',
+                icon: Icons.pin_outlined,
+                title: '配对码连接（推荐）',
                 lines: const [
-                  '• 无需手动抄写地址与密钥，可直接使用下方快捷配对入口：',
-                  '• 手机扫一扫电脑端「本机中继主机 → 手机扫码配对」二维码，或粘贴连接/配对口令；若包含设备凭证将自动保存配置并上线。',
+                  '• 新设备：点「输入配对码」，填入 8 位码，线路、密钥和设备凭据会自动配置，P2P 打不通时自动改走公网 HTTPS。',
+                  '• 已连接的设备或主机电脑：点「生成配对码」，10 分钟内有效，只能用一次。',
+                  '• 连不上时点「连接诊断」，逐项检查网络、隧道、中继和学校账号。',
                 ],
                 footer: Wrap(
                   spacing: 10,
                   runSpacing: 8,
                   children: [
-                    FilledButton.tonalIcon(
+                    FilledButton.icon(
+                      onPressed: saving
+                          ? null
+                          : () async {
+                              final ok = await showEnterPairCode(
+                                context,
+                                widget.app,
+                              );
+                              if (ok && mounted) _reloadFromSettings();
+                            },
+                      icon: const Icon(Icons.pin_outlined, size: 18),
+                      label: const Text('输入配对码'),
+                    ),
+                    AnimatedBuilder(
+                      animation: Listenable.merge([
+                        widget.app,
+                        widget.app.desktopHost,
+                      ]),
+                      builder: (context, _) => FilledButton.tonalIcon(
+                        onPressed: saving || !widget.app.canCreatePairCode
+                            ? null
+                            : () => showCreatePairCode(context, widget.app),
+                        icon: const Icon(Icons.share_outlined, size: 18),
+                        label: const Text('生成配对码'),
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () =>
+                          showConnectionDiagnostics(context, widget.app),
+                      icon: const Icon(Icons.troubleshoot, size: 18),
+                      label: const Text('连接诊断'),
+                    ),
+                    OutlinedButton.icon(
                       onPressed: saving
                           ? null
                           : () => guarded(context, _scanHostQrPair),
                       icon: const Icon(Icons.qr_code_2, size: 18),
-                      label: const Text('扫主机二维码配对'),
+                      label: const Text('扫主机二维码'),
                     ),
                     OutlinedButton.icon(
                       onPressed: saving ? null : _importShareBundleDialog,
@@ -855,11 +900,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   'CAS 地址',
                   helper: '统一身份认证根地址，默认 https://cas.hfut.edu.cn',
                 ),
-                field(
-                  'liveBase',
-                  '直播系统地址',
-                  helper: '校内智慧教室直播平台根地址',
-                ),
+                field('liveBase', '直播系统地址', helper: '校内智慧教室直播平台根地址'),
               ]),
               field(
                 'ssoService',
@@ -889,6 +930,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     await _persistSettings(showToast: false);
                     await widget.app.desktopHost.startHost(widget.app.settings);
                   },
+                  onSettingsReloaded: _reloadFromSettings,
                 ),
               ]),
             section('中继消息推送', Icons.notifications_active_outlined, [
@@ -983,16 +1025,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 helper: '必填（转写时使用）；于阿里云百炼控制台申请，加密保存在本地',
               ),
               row([
-                field(
-                  'asrBase',
-                  'ASR API 根地址',
-                  helper: '默认阿里云百炼兼容地址，一般无需更改',
-                ),
-                field(
-                  'asrModel',
-                  '识别模型',
-                  helper: '推荐默认 fun-asr（支持中英混合与时间戳）',
-                ),
+                field('asrBase', 'ASR API 根地址', helper: '默认阿里云百炼兼容地址，一般无需更改'),
+                field('asrModel', '识别模型', helper: '推荐默认 fun-asr（支持中英混合与时间戳）'),
               ]),
               row([
                 field(
@@ -1106,7 +1140,11 @@ class _SettingsPageState extends State<SettingsPage> {
       return n;
     }
 
-    final p2pTargetPort = checkPort('p2pTargetPort', 'P2P 目标端口', fallback: 8765);
+    final p2pTargetPort = checkPort(
+      'p2pTargetPort',
+      'P2P 目标端口',
+      fallback: 8765,
+    );
     final p2pLocalPort = checkPort(
       'p2pLocalPort',
       'P2P 本地映射端口',

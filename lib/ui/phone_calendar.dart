@@ -5,6 +5,7 @@ import '../models/course.dart';
 import 'common.dart';
 import 'course_search.dart';
 import 'phone_ui.dart';
+import '../services/campus_time.dart';
 
 class PhoneCalendar extends StatelessWidget {
   final AppController app;
@@ -57,7 +58,7 @@ class PhoneCalendar extends StatelessWidget {
                     ),
                   ),
                   TextButton(
-                    onPressed: () => app.selectDate(DateTime.now()),
+                    onPressed: () => app.selectDate(campusNow()),
                     child: const Text('今天'),
                   ),
                   IconButton(
@@ -79,7 +80,7 @@ class PhoneCalendar extends StatelessWidget {
                 children: List.generate(7, (i) {
                   final day = monday.add(Duration(days: i));
                   final selected = DateUtils.isSameDay(date, day);
-                  final today = DateUtils.isSameDay(DateTime.now(), day);
+                  final today = DateUtils.isSameDay(campusNow(), day);
                   final count = data.where((c) => c.occursOn(day)).length;
                   return Expanded(
                     child: Padding(

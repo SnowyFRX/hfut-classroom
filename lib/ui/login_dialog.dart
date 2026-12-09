@@ -3,11 +3,11 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import '../app_controller.dart';
 import 'common.dart';
-import 'relay_dialogs.dart';
+import 'pair_code_dialogs.dart';
 
 Future<void> showLogin(BuildContext context, AppController app) =>
     app.settings.usingRelay
-    ? showRelayPair(context, app)
+    ? showEnterPairCode(context, app)
     : showDialog<void>(
         context: context,
         barrierDismissible: false,
@@ -320,6 +320,16 @@ class _LoginDialogState extends State<LoginDialog> {
                           }),
                     child: Text('导入原版账号', style: TextStyle(fontSize: 12)),
                   ),
+                TextButton(
+                  onPressed: sending
+                      ? null
+                      : () {
+                          final navigator = Navigator.of(context);
+                          navigator.pop();
+                          showEnterPairCode(navigator.context, widget.app);
+                        },
+                  child: Text('在校外？输入配对码', style: TextStyle(fontSize: 12)),
+                ),
                 Spacer(),
                 TextButton(
                   onPressed: loading || sending ? null : _prepare,

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/course.dart';
 import 'storage.dart';
+import 'campus_time.dart';
 
 class ScheduledLive {
   final Course course;
@@ -74,14 +75,14 @@ class LiveSchedule extends ChangeNotifier {
   bool contains(ScheduledLive entry) =>
       !_closed &&
       identical(_entries[entry.course.id], entry) &&
-      entry.until.isAfter(DateTime.now());
+      entry.until.isAfter(campusNow());
 
   Future<void> load() async {
     final rows = jsonList(await storage.readJson('scheduled_live.json'));
     if (_closed) return;
     for (final row in rows) {
       final entry = ScheduledLive.fromJson(row);
-      if (entry != null && entry.until.isAfter(DateTime.now())) {
+      if (entry != null && entry.until.isAfter(campusNow())) {
         _entries[entry.course.id] = entry;
       }
     }
@@ -157,7 +158,7 @@ class LiveSchedule extends ChangeNotifier {
     if (_closed || _starting || !_loaded) return;
     _starting = true;
     try {
-      final now = DateTime.now();
+      final now = campusNow();
       if (active != null && !active!.until.isAfter(now)) {
         active = null;
         _changed();

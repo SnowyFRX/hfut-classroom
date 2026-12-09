@@ -1,0 +1,21 @@
+[Unit]
+Description=HFUT Classroom Pair Code Broker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=true
+ExecStart=/opt/hfut-pair-broker/hfut_pair_broker --host 127.0.0.1 --port 18780
+Restart=always
+RestartSec=3
+UMask=0077
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

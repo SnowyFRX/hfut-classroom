@@ -13,6 +13,30 @@
 
 ---
 
+## 零、配对码快速连接（推荐）
+
+新设备只需输入 8 位配对码，线路、密钥和设备凭据自动写入：
+
+1. **生成配对码**：已连接中继的设备在「设置 → 连接学校平台 → 生成配对码」；桌面主机在「本机中继主机 → 一键开启主机 → 生成配对码」。码 10 分钟有效、只能用一次，关闭窗口即作废。
+2. **输入配对码**：新设备在登录框或设置页点「输入配对码」。电脑优先 P2P（安装包自带 `bin\easytier-core.exe`），打不通自动改走公网 HTTPS；手机直接走 HTTPS。
+3. **连接诊断**：逐项检查时区、公网、EasyTier、P2P 对端、中继 `/healthz`、设备凭据和中继端学校会话，并给出处理建议。
+
+### 无头 Linux
+
+- **中继主机出码**（不需要先有已连接设备）：在中继主机上以运行服务的同一用户执行 `hfut_relay pair-code`。它从 `~/.config/hfut-relay/relay.env`（或 `/etc/hfut-relay/relay.env`）读管理密钥，从同目录 `easytier.toml` 读 P2P 参数，向本机中继的 `/v1/admin/invite` 申请邀请后打印配对码，并等到对方用掉；`--no-wait` 打印后立即退出，`--json` 输出机器可读结果。管理密钥错 5 次后 10 分钟内拒绝。
+- **命令行客户端入网**：`hfut_cli relay join --code XXXX-XXXX`。默认走公网 HTTPS（立即可用）；`--prefer p2p` 时写出 `tunnels/easytier-client.toml`，需另行常驻 `easytier-core -c <该文件> -r 15889`。凭据写入系统密钥库，无头机器需已解锁的 Secret Service。
+- **命令行设备邀请别人**：已连接中继时 `hfut_cli relay pair-code [--wait]`。
+
+### 配对码中转服务（公网 VPS）
+
+- 程序：`dart compile exe --target-os=linux --target-arch=x64 bin/hfut_pair_broker.dart -o build/linux-relay/hfut_pair_broker`，放到 `/opt/hfut-pair-broker/`。
+- 服务：[`hfut-pair-broker.service`](hfut-pair-broker.service)，只听 `127.0.0.1:18780`，无持久化。
+- Nginx：把 [`nginx-pair-broker.location.example`](nginx-pair-broker.location.example) 加进 443 虚拟主机，对外地址为 `https://<域名>/rdv`（客户端默认内置 `https://livekit.acgzjd.cn/rdv`）。
+- 安全：配对码经 PBKDF2 派生 AES-256-GCM 密钥和查询键，服务端只存查询键和密文，无法解密；领取一次即删除；单 IP 10 分钟内错 20 次即限流。中继签发的邀请 Token 15 分钟内未使用自动作废。
+- 中继端在 `relay.env` 设置 `HFUT_RELAY_GATEWAY_KEY`（与 Nginx 访问密钥相同），受邀手机才能走公网 HTTPS。
+
+---
+
 ## 一、快速构建无头服务端与 CLI
 
 在开发机交叉编译纯 Dart 的 Linux x64 产物（不含 Flutter 依赖）：

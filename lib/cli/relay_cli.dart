@@ -6,6 +6,8 @@ import 'package:path/path.dart' as p;
 
 import '../models/course.dart';
 import '../models/settings.dart';
+import '../pairing/headless_pair.dart';
+import '../pairing/pair_code.dart';
 import '../relay/tunnel_manager.dart';
 import 'cli.dart';
 import 'store.dart';
@@ -24,6 +26,10 @@ class RelayCli {
         return _status();
       case 'relay pair':
         return _pair();
+      case 'relay join':
+        return _join();
+      case 'relay pair-code':
+        return _pairCode();
       case 'relay p2p-config':
         return _p2pConfig();
       case 'relay p2p-status':
@@ -62,7 +68,8 @@ class RelayCli {
     if (httpsOrigin != null) return httpsOrigin;
 
     final parsed = Uri.tryParse(trimmed);
-    final isLoopback = parsed != null &&
+    final isLoopback =
+        parsed != null &&
         parsed.scheme == 'http' &&
         (parsed.host == '127.0.0.1' ||
             parsed.host == 'localhost' ||
@@ -101,8 +108,9 @@ class RelayCli {
 
   Future<String> _relayToken({bool required = true}) async {
     final envToken = (Platform.environment['RELAY_TOKEN'] ?? '').trim();
-    final token =
-        envToken.isNotEmpty ? envToken : await context.store.secret('relay_token');
+    final token = envToken.isNotEmpty
+        ? envToken
+        : await context.store.secret('relay_token');
     if (required && token.isEmpty) {
       throw const CliFailure(
         'authentication_required',
@@ -136,12 +144,12 @@ class RelayCli {
   }
 
   String _currentModeName(AppSettings s) => switch (s.relayMode) {
-        RelayConnectionMode.relayP2p => 'p2p',
-        RelayConnectionMode.relayHttps => 'relay',
-        RelayConnectionMode.externalLegacy => 'external',
-        RelayConnectionMode.direct =>
-          s.usingRelay ? 'relay' : (s.external ? 'external' : 'direct'),
-      };
+    RelayConnectionMode.relayP2p => 'p2p',
+    RelayConnectionMode.relayHttps => 'relay',
+    RelayConnectionMode.externalLegacy => 'external',
+    RelayConnectionMode.direct =>
+      s.usingRelay ? 'relay' : (s.external ? 'external' : 'direct'),
+  };
 
   Future<Map<String, dynamic>> _mode() async {
     final settings = await context.store.settings();
@@ -161,8 +169,7 @@ class RelayCli {
     }
 
     if (tokenStdin) {
-      final token =
-          (await stdin.transform(utf8.decoder).join()).trim();
+      final token = (await stdin.transform(utf8.decoder).join()).trim();
       if (token.isEmpty) {
         throw const CliFailure('secret_required', '标准输入中未读取到中继 Token。', 3);
       }
@@ -281,8 +288,12 @@ class RelayCli {
   Future<Map<String, dynamic>> _pair() async {
     final base = await _resolveRelayUri();
     final wait = context.args['wait'] == true;
-    final timeoutSec =
-        positiveOption(context.args, 'timeout', 180, maximum: 600);
+    final timeoutSec = positiveOption(
+      context.args,
+      'timeout',
+      180,
+      maximum: 600,
+    );
     final output = context.args['output'] as String?;
 
     final created = await _requestJson('POST', base.resolve('/v1/pair'));
@@ -345,11 +356,204 @@ class RelayCli {
     throw const CliFailure('pair_timeout', '中继设备配对超时。', 3);
   }
 
+  Future<void> _storeSecret(String key, String value) async {
+    try {
+      await context.store.setSecret(key, value);
+    } catch (_) {
+      throw const CliFailure(
+        'secret_store_unavailable',
+        '系统密钥库不可用。无头 Linux 请先解锁 GNOME Keyring（或用 dbus-run-session 运行），也可以用环境变量 RELAY_TOKEN / RELAY_ACCESS_KEY 传入凭据。',
+        4,
+      );
+    }
+  }
+
+  PairBrokerClient _broker(AppSettings settings) {
+    final raw = (context.args['broker-url'] as String? ?? '').trim();
+    return PairBrokerClient(raw.isNotEmpty ? raw : settings.pairBrokerUrl);
+  }
+
+  /// 输入配对码加入中继：自动写入线路、密钥和设备凭据
+  Future<Map<String, dynamic>> _join() async {
+    final code = PairCode.tryParse(context.args['code'] as String? ?? '');
+    if (code == null) {
+      throw const CliFailure('invalid_arguments', '请用 --code 提供 8 位配对码。', 2);
+    }
+    final prefer = (context.args['prefer'] as String? ?? '').trim();
+    if (prefer.isNotEmpty && prefer != 'p2p' && prefer != 'https') {
+      throw const CliFailure(
+        'invalid_arguments',
+        '--prefer 只能是 p2p 或 https。',
+        2,
+      );
+    }
+    final settings = await context.store.settings();
+    final RelayShareBundle bundle;
+    try {
+      bundle = RelayShareBundle.fromJson(
+        await _broker(settings).claim(code, label: 'Linux 命令行'),
+      );
+    } on PairCodeException catch (e) {
+      throw CliFailure('pair_failed', e.message, 3);
+    }
+    if (!bundle.hasDeviceToken) {
+      throw const CliFailure('pair_failed', '配对数据缺少设备凭据，请让对方重新生成。', 3);
+    }
+    final https = relayOrigin(bundle.relayUrl)?.origin ?? '';
+    // 命令行默认走 HTTPS（立即可用）；P2P 需要另外常驻 easytier-core
+    final useP2p = bundle.hasP2p && (prefer == 'p2p' || https.isEmpty);
+    if (!useP2p && https.isEmpty) {
+      throw const CliFailure('pair_failed', '配对码没有可用线路。', 3);
+    }
+
+    settings.external = false;
+    settings.relayMode = useP2p
+        ? RelayConnectionMode.relayP2p
+        : RelayConnectionMode.relayHttps;
+    settings.relayBase = https;
+    if (bundle.hasP2p) {
+      settings.p2pPeerUrl = bundle.p2pPeerUrl;
+      settings.p2pNetworkName = bundle.p2pNetworkName;
+      settings.p2pTargetVirtualIp = bundle.p2pTargetVirtualIp;
+      settings.p2pTargetPort = bundle.p2pTargetPort;
+    }
+    await _storeSecret('relay_token', bundle.deviceToken);
+    await _storeSecret('relay_access_key', bundle.accessKey);
+    if (bundle.hasP2p) {
+      await _storeSecret('p2p_network_secret', bundle.p2pNetworkSecret);
+    }
+    await _saveSettings(settings);
+
+    String? tomlPath;
+    if (bundle.hasP2p) {
+      final file = File(
+        p.join(context.store.root.path, 'tunnels', 'easytier-client.toml'),
+      );
+      await file.parent.create(recursive: true);
+      await file.writeAsString(
+        EasyTierTunnelManager.buildToml(
+          EasyTierConfig(
+            role: EasyTierRole.client,
+            networkName: bundle.p2pNetworkName,
+            networkSecret: bundle.p2pNetworkSecret,
+            peerUrls: [bundle.p2pPeerUrl],
+            hostname: 'hfut-cli',
+            targetVirtualIp: bundle.p2pTargetVirtualIp,
+            targetPort: bundle.p2pTargetPort,
+            localForwardPort: settings.p2pLocalPort,
+            rpcPortalPort: 15889,
+          ),
+        ),
+        flush: true,
+      );
+      if (!Platform.isWindows) {
+        try {
+          await Process.run('chmod', ['600', file.path]);
+        } catch (_) {}
+      }
+      tomlPath = file.path;
+    }
+
+    var verified = false;
+    var note = '';
+    try {
+      await _requestJson(
+        'GET',
+        _parseRelayUri(settings.effectiveRelayBase).resolve('/v1/jobs'),
+        token: bundle.deviceToken,
+      );
+      verified = true;
+    } on CliFailure catch (e) {
+      note = useP2p
+          ? 'P2P 隧道尚未运行：执行 easytier-core -c $tomlPath -r 15889 后即可使用。'
+          : e.message;
+    } catch (e) {
+      note = '$e';
+    }
+    return {
+      'joined': true,
+      'mode': useP2p ? 'p2p' : 'https',
+      'relayBase': settings.effectiveRelayBase,
+      'routes': [if (bundle.hasP2p) 'p2p', if (https.isNotEmpty) 'https'],
+      'verified': verified,
+      if (tomlPath != null) 'p2pConfigPath': tomlPath,
+      if (note.isNotEmpty) 'note': note,
+    };
+  }
+
+  /// 已连接中继的命令行设备邀请其他设备：生成配对码并（默认）等待领取
+  Future<Map<String, dynamic>> _pairCode() async {
+    final settings = await context.store.settings();
+    final base = await _resolveRelayUri();
+    final token = await _relayToken();
+    final invite = await _requestJson(
+      'POST',
+      base.resolve('/v1/invite'),
+      token: token,
+    );
+    final p2pSecret = await () async {
+      try {
+        return (await context.store.secret('p2p_network_secret')).trim();
+      } catch (_) {
+        return '';
+      }
+    }();
+    final hasP2p =
+        settings.p2pNetworkName.trim().isNotEmpty &&
+        settings.p2pPeerUrl.trim().isNotEmpty &&
+        p2pSecret.isNotEmpty;
+    final relayUrl =
+        relayOrigin('${invite['relayUrl'] ?? ''}')?.origin ??
+        relayOrigin(settings.relayBase)?.origin ??
+        '';
+    final gateway = '${invite['gatewayKey'] ?? ''}'.trim();
+    final bundle = RelayShareBundle(
+      mode: hasP2p && relayUrl.isNotEmpty ? 'dual' : (hasP2p ? 'p2p' : 'https'),
+      relayUrl: relayUrl,
+      accessKey: gateway.isNotEmpty ? gateway : await _relayAccessKey(),
+      p2pPeerUrl: hasP2p ? settings.p2pPeerUrl.trim() : '',
+      p2pNetworkName: hasP2p ? settings.p2pNetworkName.trim() : '',
+      p2pNetworkSecret: hasP2p ? p2pSecret : '',
+      p2pTargetVirtualIp: settings.p2pTargetVirtualIp.trim(),
+      p2pTargetPort: settings.p2pTargetPort,
+      deviceToken: '${invite['token'] ?? ''}',
+    );
+    if (!bundle.hasDeviceToken) {
+      throw const CliFailure('api_error', '中继未返回邀请凭据。', 5);
+    }
+    final broker = _broker(settings);
+    final PairTicket ticket;
+    try {
+      ticket = await broker.publish(bundle.toJson(), label: 'Linux 命令行');
+    } on PairCodeException catch (e) {
+      throw CliFailure('pair_failed', e.message, 5);
+    }
+    final result = <String, dynamic>{
+      'code': ticket.code.display,
+      'expiresAt': ticket.expiresAt.toIso8601String(),
+      'routes': [if (hasP2p) 'p2p', if (relayUrl.isNotEmpty) 'https'],
+    };
+    if (context.args['wait'] != true) return result;
+    stderr.writeln('配对码：${ticket.code.display}（等待新设备输入…）');
+    final status = await waitForClaim(broker, ticket);
+    return {
+      ...result,
+      'claimed': status.state == PairTicketState.claimed,
+      if (status.claimedBy.isNotEmpty) 'claimedBy': status.claimedBy,
+    };
+  }
+
   Future<Map<String, dynamic>> _p2pConfig() async {
     final settings = await context.store.settings();
-    final roleRaw = (context.args['role'] as String? ?? 'client').trim().toLowerCase();
+    final roleRaw = (context.args['role'] as String? ?? 'client')
+        .trim()
+        .toLowerCase();
     if (roleRaw != 'host' && roleRaw != 'client') {
-      throw const CliFailure('invalid_arguments', '--role 必须为 host 或 client。', 2);
+      throw const CliFailure(
+        'invalid_arguments',
+        '--role 必须为 host 或 client。',
+        2,
+      );
     }
     final isHost = roleRaw == 'host';
     final peerUrl = (context.args['peer-url'] as String? ?? '').trim();
@@ -363,7 +567,12 @@ class RelayCli {
         ? positiveOption(context.args, 'local-port', 18766, maximum: 65535)
         : settings.p2pLocalPort;
     final rpcPort = context.args['rpc-port'] != null
-        ? positiveOption(context.args, 'rpc-port', isHost ? 15888 : 15889, maximum: 65535)
+        ? positiveOption(
+            context.args,
+            'rpc-port',
+            isHost ? 15888 : 15889,
+            maximum: 65535,
+          )
         : (isHost ? 15888 : 15889);
 
     var secret = (Platform.environment['HFUT_P2P_SECRET'] ?? '').trim();
@@ -447,9 +656,14 @@ class RelayCli {
         localForwardPort: settings.p2pLocalPort,
         rpcPortalPort: rpcPort,
       );
-      final file = File(p.join(context.store.root.path, 'tunnels', 'easytier-$roleRaw.toml'));
+      final file = File(
+        p.join(context.store.root.path, 'tunnels', 'easytier-$roleRaw.toml'),
+      );
       await file.parent.create(recursive: true);
-      await file.writeAsString(EasyTierTunnelManager.buildToml(cfg), flush: true);
+      await file.writeAsString(
+        EasyTierTunnelManager.buildToml(cfg),
+        flush: true,
+      );
       if (!Platform.isWindows) {
         try {
           await Process.run('chmod', ['600', file.path]);
@@ -462,7 +676,9 @@ class RelayCli {
       'role': roleRaw,
       'peerUrl': effPeer,
       'networkName': effName,
-      'virtualIp': isHost ? settings.hostP2pVirtualIp : settings.p2pTargetVirtualIp,
+      'virtualIp': isHost
+          ? settings.hostP2pVirtualIp
+          : settings.p2pTargetVirtualIp,
       'targetPort': targetPort,
       'localPort': localPort,
       'rpcPort': rpcPort,
@@ -472,7 +688,12 @@ class RelayCli {
   }
 
   Future<Map<String, dynamic>> _p2pStatus() async {
-    final rpcPort = positiveOption(context.args, 'rpc-port', 15889, maximum: 65535);
+    final rpcPort = positiveOption(
+      context.args,
+      'rpc-port',
+      15889,
+      maximum: 65535,
+    );
     final cliExe = await TunnelBinaryLocator.find(
       'easytier-cli',
       dataDir: context.store.root.path,
@@ -507,13 +728,28 @@ class RelayCli {
     final server = (context.args['frp-server'] as String? ?? '').trim();
     if (server.isNotEmpty) settings.hostFrpServer = server;
     if (context.args['frp-port'] != null) {
-      settings.hostFrpPort = positiveOption(context.args, 'frp-port', 7000, maximum: 65535);
+      settings.hostFrpPort = positiveOption(
+        context.args,
+        'frp-port',
+        7000,
+        maximum: 65535,
+      );
     }
     if (context.args['local-port'] != null) {
-      settings.hostPort = positiveOption(context.args, 'local-port', 8765, maximum: 65535);
+      settings.hostPort = positiveOption(
+        context.args,
+        'local-port',
+        8765,
+        maximum: 65535,
+      );
     }
     if (context.args['remote-port'] != null) {
-      settings.hostFrpRemotePort = positiveOption(context.args, 'remote-port', 18765, maximum: 65535);
+      settings.hostFrpRemotePort = positiveOption(
+        context.args,
+        'remote-port',
+        18765,
+        maximum: 65535,
+      );
     }
     settings.hostFrpEnabled = true;
     await _saveSettings(settings);
@@ -534,7 +770,9 @@ class RelayCli {
         localPort: settings.hostPort,
         remotePort: settings.hostFrpRemotePort,
       );
-      final file = File(p.join(context.store.root.path, 'tunnels', 'frpc-host.toml'));
+      final file = File(
+        p.join(context.store.root.path, 'tunnels', 'frpc-host.toml'),
+      );
       await file.parent.create(recursive: true);
       await file.writeAsString(FrpcTunnelManager.buildToml(cfg), flush: true);
       if (!Platform.isWindows) {
@@ -592,8 +830,8 @@ class RelayCli {
     }
     final requestId =
         (context.args['request-id'] as String?)?.trim().isNotEmpty == true
-            ? (context.args['request-id'] as String).trim()
-            : 'cli_${nonce()}';
+        ? (context.args['request-id'] as String).trim()
+        : 'cli_${nonce()}';
     final confirmBilling = context.args['confirm-billing'] == true;
     final question = context.args['content'] as String?;
 
@@ -622,14 +860,20 @@ class RelayCli {
   Future<Map<String, dynamic>> _helperAccounts() async {
     final base = await _resolveRelayUri();
     final token = await _relayToken();
-    return _requestJson('GET', base.resolve('/v1/helper/accounts'), token: token);
+    return _requestJson(
+      'GET',
+      base.resolve('/v1/helper/accounts'),
+      token: token,
+    );
   }
 
   Future<Map<String, dynamic>> _helperCourses() async {
     final base = await _resolveRelayUri();
     final token = await _relayToken();
     final platform = context.args['platform'] as String?;
-    final uri = base.resolve('/v1/helper/courses').replace(
+    final uri = base
+        .resolve('/v1/helper/courses')
+        .replace(
           queryParameters: platform == null ? null : {'platform': platform},
         );
     return _requestJson('GET', uri, token: token);
@@ -664,7 +908,8 @@ class RelayCli {
       base.resolve('/v1/helper/sign-qr'),
       token: token,
       body: {
-        if (content != null && content.trim().isNotEmpty) 'content': content.trim(),
+        if (content != null && content.trim().isNotEmpty)
+          'content': content.trim(),
         if (imageBase64 != null) 'imageBase64': imageBase64,
         'allAccounts': allAccounts,
       },
@@ -686,7 +931,9 @@ class RelayCli {
       'limit': '$limit',
       if (categories != null && categories.isNotEmpty) 'categories': categories,
     };
-    final uri = base.resolve('/v1/notifications').replace(queryParameters: query);
+    final uri = base
+        .resolve('/v1/notifications')
+        .replace(queryParameters: query);
     return _requestJson('GET', uri, token: token);
   }
 
@@ -757,7 +1004,8 @@ class RelayCli {
     String? token,
     Map<String, dynamic>? body,
   }) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
     try {
       final request = await client.openUrl(method, uri);
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
@@ -777,9 +1025,13 @@ class RelayCli {
         request.headers.contentType = ContentType.json;
         request.write(jsonEncode(body));
       }
-      final response = await request.close().timeout(const Duration(seconds: 15));
+      final response = await request.close().timeout(
+        const Duration(seconds: 15),
+      );
       final raw = await response.transform(utf8.decoder).join();
-      final decoded = raw.trim().isEmpty ? <String, dynamic>{} : jsonDecode(raw);
+      final decoded = raw.trim().isEmpty
+          ? <String, dynamic>{}
+          : jsonDecode(raw);
       if (response.statusCode >= 400) {
         final msg = decoded is Map
             ? '${decoded['message'] ?? decoded['error'] ?? raw}'
@@ -787,13 +1039,13 @@ class RelayCli {
         final code = response.statusCode == 401 || response.statusCode == 403
             ? 'authentication_required'
             : response.statusCode == 404
-                ? 'not_found'
-                : 'relay_error';
+            ? 'not_found'
+            : 'relay_error';
         final exit = response.statusCode == 401 || response.statusCode == 403
             ? 3
             : response.statusCode == 404
-                ? 4
-                : 5;
+            ? 4
+            : 5;
         throw CliFailure(code, msg, exit);
       }
       if (decoded is Map) {

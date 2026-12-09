@@ -14,6 +14,7 @@ import 'jobs_page.dart';
 import 'library_page.dart';
 import 'login_dialog.dart';
 import 'page_transition.dart';
+import 'quick_setup_dialog.dart';
 import 'phone_ui.dart';
 import 'relay_dialogs.dart';
 import 'settings_page.dart';
@@ -320,6 +321,13 @@ class _MobileShell extends StatelessWidget {
                           ),
                         ),
                         IconButton(
+                          tooltip: '快速配置',
+                          onPressed: !app.ready
+                              ? null
+                              : () => showQuickSetup(context, app),
+                          icon: const Icon(Icons.tune, size: 22),
+                        ),
+                        IconButton(
                           tooltip: '同步课程',
                           onPressed: app.busy || app.restoringSession
                               ? null
@@ -476,6 +484,7 @@ class _MobileShell extends StatelessWidget {
       ),
     );
   }
+
   void _showMoreSheet(BuildContext context, AppController app) {
     showModalBottomSheet<void>(
       context: context,
@@ -613,6 +622,11 @@ class _WindowHeader extends StatelessWidget {
                   : Icons.dark_mode_outlined,
               size: 18,
             ),
+          ),
+          TextButton.icon(
+            onPressed: !app.ready ? null : () => showQuickSetup(context, app),
+            icon: const Icon(Icons.tune, size: 17),
+            label: const Text('快速配置', style: TextStyle(fontSize: 12)),
           ),
           TextButton.icon(
             onPressed: app.busy || app.restoringSession || !app.ready

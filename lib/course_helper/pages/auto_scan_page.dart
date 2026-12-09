@@ -11,6 +11,7 @@ import '../../services/qr_decode.dart';
 import '../../ui/auto_sign_engine_panel.dart';
 import '../../ui/common.dart';
 import '../../ui/live_schedule_dialog.dart';
+import '../../services/campus_time.dart';
 
 /// 课程助手「扫签到」页面：
 /// 负责展示全局自动签到控制器状态、控制本页实时检测/后台持续检测、
@@ -99,7 +100,7 @@ class _AutoScanPageState extends State<AutoScanPage> {
 
   /// 弹窗选择一门校园直播课程并调用现有 scheduleCourse 添加定时预约
   Future<void> _addScheduleEntry() async {
-    final now = DateTime.now();
+    final now = campusNow();
     final candidates = widget.app.courses
         .where(
           (c) =>
@@ -489,7 +490,7 @@ class _AutoScanPageState extends State<AutoScanPage> {
                         title: Text('${log.platform} · ${log.accountName}'),
                         subtitle: Text(log.detail),
                         trailing: Text(
-                          DateFormat('HH:mm:ss').format(log.time),
+                          DateFormat('HH:mm:ss').format(toCampus(log.time)),
                           style: TextStyle(color: p.mutedText, fontSize: 11),
                         ),
                       );

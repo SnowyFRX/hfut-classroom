@@ -9,6 +9,7 @@ import '../models/course.dart';
 import '../models/settings.dart';
 import 'cli.dart';
 import 'jobs.dart';
+import '../services/campus_time.dart';
 
 /// 内置智能体（Agent）CLI 命令分发（100% 纯 Dart）
 class AgentCli {
@@ -337,7 +338,7 @@ class AgentCli {
   }
 
   String _todayDate() {
-    final now = DateTime.now();
+    final now = campusNow();
     final m = now.month.toString().padLeft(2, '0');
     final d = now.day.toString().padLeft(2, '0');
     return '${now.year}-$m-$d';

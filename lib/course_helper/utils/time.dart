@@ -1,3 +1,5 @@
+import '../../services/campus_time.dart';
+
 String formatRelativeTime(DateTime time) {
   final now = DateTime.now();
   final diff = now.difference(time);
@@ -9,6 +11,8 @@ String formatRelativeTime(DateTime time) {
   } else if (diff.inHours < 24) {
     return '${diff.inHours}小时前';
   } else {
-    return '${time.month}/${time.day} ${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
+    // 绝对时间按北京时间显示
+    final t = toCampus(time);
+    return '${t.month}/${t.day} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
   }
 }

@@ -13,6 +13,7 @@ import 'common.dart';
 import 'course_dialog.dart';
 import 'course_search.dart';
 import 'phone_ui.dart';
+import '../services/campus_time.dart';
 
 class JobsPage extends StatefulWidget {
   final AppController app;
@@ -289,7 +290,7 @@ class _JobsPageState extends State<JobsPage> {
                                     ),
                                     SizedBox(height: 5),
                                     Text(
-                                      '${job.kindLabel} · ${job.source.name} · ${DateFormat('MM/dd HH:mm').format(job.created)}',
+                                      '${job.kindLabel} · ${job.source.name} · ${DateFormat('MM/dd HH:mm').format(toCampus(job.created))}',
                                       style: TextStyle(
                                         color: context.palette.mutedText,
                                         fontSize: 11,
@@ -518,7 +519,7 @@ class _JobsPageState extends State<JobsPage> {
           ],
         ),
         Text(
-          '${job.kindLabel} · ${job.source.name} · ${DateFormat('MM/dd HH:mm').format(job.created)}',
+          '${job.kindLabel} · ${job.source.name} · ${DateFormat('MM/dd HH:mm').format(toCampus(job.created))}',
           style: TextStyle(color: context.palette.mutedText, fontSize: 11),
         ),
         const SizedBox(height: 8),

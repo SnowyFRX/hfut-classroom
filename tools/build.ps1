@@ -1,4 +1,4 @@
-param([string]$FlutterPath = '', [switch]$BundleTools, [switch]$SkipTests)
+﻿param([string]$FlutterPath = '', [switch]$BundleTools, [switch]$SkipTests)
 $ErrorActionPreference = 'Stop'
 $projectDirectory = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $projectDirectory
@@ -37,5 +37,21 @@ if ($BundleTools) {
         if ($source) { Copy-Item -LiteralPath $source -Destination (Join-Path $toolDirectory "$name.exe") -Force }
         else { Write-Warning "未找到 $name；可在应用设置中指定路径。" }
     }
+    # EasyTier（P2P 配对码连接）：放在 exe 同级 bin\，应用启动时自动查找。
+    # easytier-core.exe 加载时依赖 Packet.dll；--no-tun 不需要 wintun.dll 和驱动。
+    $easyTierSources = @(
+        $env:HFUT_EASYTIER_DIR,
+        (Join-Path $projectDirectory 'build\easytier\windows-x64'),
+        (Join-Path $env:APPDATA 'com.hfut.live\hfut_live\HFUTClassroom\bin')
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'easytier-core.exe')) } | Select-Object -First 1
+    if ($easyTierSources) {
+        $binDirectory = Join-Path $releaseDirectory 'bin'
+        New-Item -ItemType Directory -Path $binDirectory -Force | Out-Null
+        foreach ($file in @('easytier-core.exe', 'easytier-cli.exe', 'Packet.dll')) {
+            $path = Join-Path $easyTierSources $file
+            if (-not (Test-Path -LiteralPath $path)) { throw "EasyTier 目录缺少 $file：$easyTierSources" }
+            Copy-Item -LiteralPath $path -Destination (Join-Path $binDirectory $file) -Force
+        }
+    } else { Write-Warning '未找到 EasyTier（easytier-core.exe）；配对码连接只能走公网 HTTPS。可设置 HFUT_EASYTIER_DIR。' }
 }
 Write-Output "构建完成：$releaseDirectory"

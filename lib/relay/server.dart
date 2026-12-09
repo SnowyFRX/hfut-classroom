@@ -27,18 +27,61 @@ import '../services/qr_decode.dart';
 import 'jobs.dart';
 import 'media.dart';
 import 'notifications.dart';
+import 'school_account.dart';
+import '../services/campus_time.dart';
 
 class RelayServer {
+  static const int maxDevices = 32;
+  static const Duration inviteTtl = Duration(minutes: 15);
+
   final String accessKey;
+
+  /// 交给受邀设备的公网网关密钥（Nginx 侧校验，中继本身不强制）
+  final String gatewayKey;
   final bool manageExternalApiLifecycle;
   final HfutApi api;
   final AgentStore store;
   final Uri origin;
   final String _ownerHash;
-  final Future<String> Function(String) readSecret;
+  final Future<String> Function(String) _baseReadSecret;
+
+  /// 系统密钥库写不进去时的加密文件存储
+  final RelaySealedSecrets sealedSecrets;
+
+  /// 读密钥：先看中继加密存储（客户端写入的），再看 systemd 凭据 / 系统密钥库
+  Future<String> readSecret(String key) async {
+    final sealed = await sealedSecrets.read(key);
+    return sealed.isNotEmpty ? sealed : _baseReadSecret(key);
+  }
+
+  /// 写密钥：优先系统密钥库；不可用（无头 Linux 无 Secret Service）时改存加密文件
+  Future<void> writeSecret(String key, String value) async {
+    try {
+      await store.setSecret(key, value);
+      await sealedSecrets.write(key, '');
+    } catch (_) {
+      await sealedSecrets.write(key, value);
+    }
+  }
   final Map<String, String>? _agentEnvironment;
   final RelayMedia media;
   final _devices = <String>{};
+  // 配对码邀请：首次使用前只在内存中有效，过期自动作废
+  final _invites = <String, DateTime>{};
+  final List<DateTime> _inviteLog = [];
+  final List<DateTime> _ownerFailures = [];
+
+  /// 中继端学校账号（加密保存，可由已配对设备修改，过期自动续登）
+  final RelaySchoolAccount school;
+  final _schoolChallenges = <String, _SchoolChallenge>{};
+  final List<DateTime> _schoolLoginLog = [];
+  Future<bool>? _relogging;
+  DateTime _lastReloginFailure = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _schoolKeepAlive;
+
+  /// 学校登录用的独立 HfutApi（登录过程会清空 Cookie，不能用正在服务的实例）；测试可注入
+  final HfutApi Function()? schoolLoginApi;
+  HfutApi _newLoginApi() => schoolLoginApi?.call() ?? HfutApi(api.settings);
   final _pairs = <String, _Pair>{};
   final _grants = <String, _Grant>{};
   final _qrPreviews = <String, (List<int>, DateTime)>{};
@@ -90,6 +133,8 @@ class RelayServer {
     required String ownerKey,
     required Set<String> mediaHosts,
     String accessKey = '',
+    String gatewayKey = '',
+    this.schoolLoginApi,
     this.manageExternalApiLifecycle = true,
     Future<String> Function(String)? readSecret,
     HeadlessChaoxingClient? chaoxing,
@@ -101,8 +146,11 @@ class RelayServer {
     AgentScheduledTranscribeCallback? onScheduledTranscribe,
     Map<String, String>? agentEnvironment,
   }) : accessKey = accessKey.trim(),
+       gatewayKey = gatewayKey.trim(),
+       school = RelaySchoolAccount(store, ownerKey),
        _ownerHash = digest(ownerKey),
-       readSecret = readSecret ?? store.secret,
+       _baseReadSecret = readSecret ?? store.secret,
+       sealedSecrets = RelaySealedSecrets(store, ownerKey),
        _agentEnvironment = agentEnvironment,
        media = RelayMedia(api, mediaHosts, Directory(store.path('relay-hls'))) {
     this.chaoxing = chaoxing ?? HeadlessChaoxingClient(helperStore);
@@ -115,14 +163,15 @@ class RelayServer {
       chaoxing: this.chaoxing,
       rain: this.rain,
       webhook: webhookNotifier,
-      onAlert: ({required title, required body, required level, required meta}) {
-        _publishNotification(
-          category: RelayPushCategory.autoSign,
-          title: title,
-          body: body,
-          meta: meta,
-        );
-      },
+      onAlert:
+          ({required title, required body, required level, required meta}) {
+            _publishNotification(
+              category: RelayPushCategory.autoSign,
+              title: title,
+              body: body,
+              meta: meta,
+            );
+          },
     );
     this.agent =
         agent ??
@@ -169,6 +218,7 @@ class RelayServer {
       );
     }
     await notifications.load();
+    await school.load();
     await jobs.load();
     await autoSign.start();
     await scheduler.start();
@@ -182,6 +232,17 @@ class RelayServer {
       final now = DateTime.now();
       _qrPreviews.removeWhere((_, preview) => !preview.$2.isAfter(now));
       _qrLoginSessions.removeWhere((_, session) => !session.until.isAfter(now));
+      _schoolChallenges.removeWhere((_, c) {
+        if (c.until.isAfter(now)) return false;
+        c.api.close();
+        return true;
+      });
+    });
+    // 定期读取课表保持学校会话；过期时用保存的账号自动续登
+    _schoolKeepAlive = Timer.periodic(const Duration(minutes: 20), (_) {
+      if (!school.hasPassword) return;
+      _freshUntil = DateTime.fromMillisecondsSinceEpoch(0);
+      unawaited(_refresh().catchError((Object _) {}));
     });
     _lessonCheckTimer = Timer.periodic(
       const Duration(seconds: 30),
@@ -193,6 +254,19 @@ class RelayServer {
   bool get running => _http != null;
   int get listeningPort => _http?.port ?? 0;
   int get pairedDeviceCount => _devices.length;
+
+  /// 签发一次性邀请 Token：在 [ttl] 内首次使用时转为正式设备凭据，否则作废。
+  /// 用于配对码，避免未被领取的配对码留下长期有效的凭据。
+  String issueInviteToken({Duration ttl = inviteTtl}) {
+    final now = DateTime.now();
+    _invites.removeWhere((_, until) => !until.isAfter(now));
+    if (_devices.length + _invites.length >= maxDevices) {
+      throw const _Fault(409, '已达配对设备上限，请先在已配对设备上退出不用的设备');
+    }
+    final token = nonce() + nonce();
+    _invites[digest(token)] = now.add(ttl);
+    return token;
+  }
 
   /// 为本机或受信任操作直接签发一个设备 Token 并持久化
   Future<String> issueLocalDeviceToken() async {
@@ -213,6 +287,11 @@ class RelayServer {
     await media.close();
     _previewSweep?.cancel();
     _lessonCheckTimer?.cancel();
+    _schoolKeepAlive?.cancel();
+    for (final c in _schoolChallenges.values) {
+      c.api.close();
+    }
+    _schoolChallenges.clear();
     _qrPreviews.clear();
     _qrLoginSessions.clear();
     _proxy.close(force: true);
@@ -239,7 +318,46 @@ class RelayServer {
         : request.headers.value('Token');
     if (token == null || token.length > 128) return null;
     final key = digest(token);
-    return _devices.contains(key) ? key : null;
+    if (_devices.contains(key)) return key;
+    final until = _invites.remove(key);
+    if (until == null || !until.isAfter(DateTime.now())) return null;
+    _devices.add(key);
+    unawaited(_saveDevices().catchError((Object _) {}));
+    return key;
+  }
+
+  /// 中继主机本机（`hfut_relay pair-code`）用管理密钥申请邀请，无需已配对设备
+  Future<void> _adminInvite(HttpRequest request, HttpResponse response) async {
+    final now = DateTime.now();
+    _ownerFailures.removeWhere(
+      (t) => now.difference(t) > const Duration(minutes: 10),
+    );
+    if (_ownerFailures.length >= 5) {
+      throw const _Fault(429, '管理密钥错误次数过多，请 10 分钟后再试');
+    }
+    final provided = request.headers.value('X-Relay-Owner-Key') ?? '';
+    if (provided.length > 256 ||
+        !_constantEquals(digest(provided), _ownerHash)) {
+      _ownerFailures.add(now);
+      throw const _Fault(403, '中继管理密钥错误');
+    }
+    return _invite(response);
+  }
+
+  Future<void> _invite(HttpResponse response) async {
+    final now = DateTime.now();
+    _inviteLog.removeWhere(
+      (t) => now.difference(t) > const Duration(minutes: 10),
+    );
+    if (_inviteLog.length >= 10) throw const _Fault(429, '生成配对码过于频繁，请稍后再试');
+    final token = issueInviteToken();
+    _inviteLog.add(now);
+    await _send(response, {
+      'token': token,
+      'expiresAt': _invites[digest(token)]!.toUtc().toIso8601String(),
+      if (origin.scheme == 'https') 'relayUrl': origin.origin,
+      if (gatewayKey.isNotEmpty) 'gatewayKey': gatewayKey,
+    });
   }
 
   Future<Map<String, dynamic>> _body(
@@ -328,8 +446,31 @@ class RelayServer {
       if (parts.length == 3 && readable && parts.first == 'media') {
         return await _serveMedia(request, parts[1], parts[2]);
       }
+      if (path == '/v1/admin/invite' && request.method == 'POST') {
+        return await _adminInvite(request, response);
+      }
       final owner = _device(request);
       if (owner == null) throw const _Fault(401, '请先通过中继二维码配对');
+      if (path == '/v1/invite' && request.method == 'POST') {
+        return await _invite(response);
+      }
+      if (path == '/v1/school' && request.method == 'GET') {
+        return await _send(
+          response,
+          school.publicStatus(loggedIn: api.authenticated),
+        );
+      }
+      if (path == '/v1/school/login' && request.method == 'POST') {
+        return await _schoolLogin(response, await _body(request));
+      }
+      if (path == '/v1/school/password' && request.method == 'DELETE') {
+        school.forgetPassword();
+        await school.save();
+        return await _send(
+          response,
+          school.publicStatus(loggedIn: api.authenticated),
+        );
+      }
       if (path == '/v1/device' && request.method == 'DELETE') {
         _devices.remove(owner);
         await _saveDevices();
@@ -396,9 +537,26 @@ class RelayServer {
       await _error(response, 400, '请求格式错误');
     } on TimeoutException {
       await _error(response, 408, '请求超时');
-    } on ApiException {
-      await _error(response, 503, '校园课堂服务暂不可用，请检查中继端校园账号与网络');
-    } catch (_) {
+    } on ApiException catch (e) {
+      if (e.needsLogin) {
+        // 下次请求重新走 _loadCourses，触发自动续登
+        await api.logout();
+        _freshUntil = DateTime.fromMillisecondsSinceEpoch(0);
+      }
+      await _error(
+        response,
+        503,
+        e.needsLogin
+            ? '中继端学校会话已过期，请在客户端「快速配置」里重新登录学校账号'
+            : '校园课堂服务暂不可用，请检查中继端校园账号与网络',
+      );
+    } catch (e) {
+      // 记录类型和简短说明（不含请求体），便于排查 503
+      final text = '$e'.replaceAll(RegExp(r'\s+'), ' ');
+      stderr.writeln(
+        'relay ${request.method} $path failed: ${e.runtimeType}: '
+        '${text.length > 200 ? text.substring(0, 200) : text}',
+      );
       await _error(response, 503, '中继暂时无法完成此请求');
     }
   }
@@ -531,21 +689,176 @@ class RelayServer {
 
   Future<void> _loadCourses() async {
     if (!api.authenticated) {
-      final token = await readSecret('session_token');
-      if (token.isEmpty) throw const ApiException('中继端尚未登录学校账号');
-      await api.restoreToken(token);
+      var token = school.sessionToken;
+      if (token.isEmpty) token = await readSecret('session_token');
+      var restored = false;
+      if (token.isNotEmpty) {
+        try {
+          await api.restoreToken(token);
+          restored = true;
+        } on ApiException catch (e) {
+          if (!e.needsLogin) rethrow;
+        }
+      }
+      if (!restored && !await _autoRelogin()) {
+        throw ApiException(
+          token.isEmpty ? '中继端尚未登录学校账号' : '中继端学校会话已过期',
+          needsLogin: true,
+        );
+      }
     }
     try {
-      final courses = await api.courses();
-      _courses.clear();
-      _courses.addEntries(courses.map((c) => MapEntry(c.id, c)));
-      _freshUntil = DateTime.now().add(const Duration(seconds: 45));
+      await _storeCourses();
     } on ApiException catch (e) {
-      if (e.needsLogin) {
-        await api.logout();
-        _notifySystemAuthExpired(e.message);
+      if (!e.needsLogin) rethrow;
+      await api.logout();
+      if (await _autoRelogin()) {
+        await _storeCourses();
+        return;
       }
+      _notifySystemAuthExpired(
+        school.lastError.isNotEmpty ? school.lastError : e.message,
+      );
       rethrow;
+    }
+  }
+
+  Future<void> _storeCourses() async {
+    final courses = await api.courses();
+    _courses.clear();
+    _courses.addEntries(courses.map((c) => MapEntry(c.id, c)));
+    _freshUntil = DateTime.now().add(const Duration(seconds: 45));
+  }
+
+  /// 用保存的账号密码自动续登（不带验证码）。密码错误等情况会停用自动续登，避免学校账号被锁。
+  Future<bool> _autoRelogin() {
+    return _relogging ??= () async {
+      try {
+        if (!school.hasPassword || school.autoReloginBlocked) return false;
+        if (DateTime.now().difference(_lastReloginFailure) <
+            const Duration(minutes: 10)) {
+          return false;
+        }
+        final login = _newLoginApi();
+        try {
+          final challenge = await login.prepareLogin();
+          if (challenge.needsSms) {
+            throw const ApiException('学校要求短信认证，无法自动续登');
+          }
+          await login.login(school.username, school.password);
+          await _adoptSchoolSession(login.sessionToken);
+          return true;
+        } on ApiException catch (e) {
+          _lastReloginFailure = DateTime.now();
+          if (e.needsCaptcha) {
+            school.lastError = '自动续登需要验证码，请在客户端「快速配置」重新登录学校账号';
+          } else {
+            school.autoReloginBlocked = true;
+            school.lastError = '自动续登失败：${e.message}';
+          }
+          await school.save();
+          _publishNotification(
+            category: RelayPushCategory.system,
+            title: '中继学校账号需要处理',
+            body: school.lastError,
+            meta: const {'needsLogin': true},
+          );
+          return false;
+        } catch (_) {
+          // 网络故障不停用自动续登，稍后重试
+          _lastReloginFailure = DateTime.now();
+          return false;
+        } finally {
+          login.close();
+        }
+      } finally {
+        _relogging = null;
+      }
+    }();
+  }
+
+  Future<void> _adoptSchoolSession(String token) async {
+    await api.restoreToken(token);
+    school
+      ..sessionToken = token
+      ..lastLoginAt = DateTime.now()
+      ..lastError = '';
+    await school.save();
+    _freshUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  }
+
+  /// 已配对设备提交学校账号：先不带验证码尝试，需要时返回验证码图片
+  Future<void> _schoolLogin(
+    HttpResponse response,
+    Map<String, dynamic> body,
+  ) async {
+    final now = DateTime.now();
+    _schoolLoginLog.removeWhere(
+      (t) => now.difference(t) > const Duration(minutes: 10),
+    );
+    if (_schoolLoginLog.length >= 10) {
+      throw const _Fault(429, '登录尝试过于频繁，请 10 分钟后再试，以免学校账号被锁定');
+    }
+    _schoolLoginLog.add(now);
+    final username = '${body['username'] ?? ''}'.trim();
+    final password = '${body['password'] ?? ''}';
+    final captcha = '${body['captcha'] ?? ''}'.trim();
+    final challengeId = '${body['challengeId'] ?? ''}';
+    final remember = body['remember'] != false;
+    if (username.isEmpty ||
+        password.isEmpty ||
+        username.length > 64 ||
+        password.length > 128) {
+      throw const _Fault(400, '请填写学号和密码');
+    }
+    HfutApi login;
+    if (challengeId.isNotEmpty) {
+      final pending = _schoolChallenges.remove(challengeId);
+      if (pending == null || !pending.until.isAfter(now)) {
+        pending?.api.close();
+        throw const _Fault(410, '验证码已过期，请重新提交');
+      }
+      login = pending.api;
+    } else {
+      login = _newLoginApi();
+      final challenge = await login.prepareLogin();
+      if (challenge.needsSms) {
+        login.close();
+        throw const _Fault(400, '该账号需要短信认证，请先在学校网页完成认证');
+      }
+    }
+    var keep = false;
+    try {
+      try {
+        await login.login(username, password, captcha: captcha);
+      } on ApiException catch (e) {
+        if (!e.needsCaptcha) throw _Fault(400, e.message);
+        final challenge = await login.prepareLogin();
+        final image = challenge.image ?? await login.captchaImage();
+        final id = nonce();
+        _schoolChallenges[id] = _SchoolChallenge(
+          login,
+          DateTime.now().add(const Duration(minutes: 5)),
+        );
+        keep = true;
+        return await _send(response, {
+          'needsCaptcha': true,
+          'challengeId': id,
+          'image': base64Encode(image),
+          if (captcha.isNotEmpty) 'message': e.message,
+        });
+      }
+      school.setCredentials(username, password, remember: remember);
+      await _adoptSchoolSession(login.sessionToken);
+      _lastReloginFailure = DateTime.fromMillisecondsSinceEpoch(0);
+      _publishNotification(
+        category: RelayPushCategory.system,
+        title: '中继学校账号已更新',
+        body: remember ? '已保存账号，会话过期时自动续登' : '已登录，未保存密码',
+      );
+      await _send(response, school.publicStatus(loggedIn: true));
+    } finally {
+      if (!keep) login.close();
     }
   }
 
@@ -839,11 +1152,9 @@ class RelayServer {
     final stderrDrain = process.stderr.drain<void>();
     var finished = false;
     unawaited(
-      response.done
-          .catchError((_) {})
-          .whenComplete(() {
-            if (!finished) process.kill();
-          }),
+      response.done.catchError((_) {}).whenComplete(() {
+        if (!finished) process.kill();
+      }),
     );
 
     try {
@@ -886,19 +1197,14 @@ class RelayServer {
       );
       return {
         'accounts': accounts.map(_publicAccount).toList(),
-        'active': {
-          'chaoxing': activeCx?.uid,
-          'rainClassroom': activeRc?.uid,
-        },
+        'active': {'chaoxing': activeCx?.uid, 'rainClassroom': activeRc?.uid},
       };
     }
     if (parts.length == 4 &&
         parts[2] == 'accounts' &&
         parts[3] == 'import' &&
         method == 'POST') {
-      return _importHelperAccounts(
-        await _body(request, maxBytes: 512 * 1024),
-      );
+      return _importHelperAccounts(await _body(request, maxBytes: 512 * 1024));
     }
     if (parts.length == 4 && parts[2] == 'accounts' && method == 'DELETE') {
       final uid = Uri.decodeComponent(parts[3]);
@@ -1115,10 +1421,7 @@ class RelayServer {
           cookieCount += list.length;
         }
       }
-      imported.add({
-        ..._publicAccount(account),
-        'cookies': cookieCount,
-      });
+      imported.add({..._publicAccount(account), 'cookies': cookieCount});
     }
     unawaited(autoSign.notifyAccountsChanged());
     return {'imported': imported.length, 'accounts': imported};
@@ -1153,8 +1456,10 @@ class RelayServer {
     final normalized = (value ?? '').trim().toLowerCase();
     return switch (normalized) {
       'chaoxing' => HelperPlatform.chaoxing,
-      'rainclassroom' || 'rain_classroom' || 'rain' || 'yuketang' =>
-        HelperPlatform.rainClassroom,
+      'rainclassroom' ||
+      'rain_classroom' ||
+      'rain' ||
+      'yuketang' => HelperPlatform.rainClassroom,
       _ => throw const _Fault(400, '不支持的课程平台，仅支持 chaoxing 或 rainClassroom'),
     };
   }
@@ -1205,15 +1510,14 @@ class RelayServer {
       throw const _Fault(400, '任务类型或 requestId 无效');
     }
     final notBefore = input['notBefore'];
-    final due = notBefore is String ? DateTime.tryParse(notBefore) : null;
+    // 不带时区的预约时间按北京时间理解，与中继主机时区无关
+    final due = notBefore is String ? parseInstant(notBefore) : null;
     if (notBefore != null &&
         (due == null ||
             due.difference(DateTime.now()) > const Duration(days: 7))) {
       throw const _Fault(400, '预约时间应在未来七天内');
     }
-    if ((kind == 'answer' ||
-            kind == 'transcript' ||
-            kind == 'auto_answer') &&
+    if ((kind == 'answer' || kind == 'transcript' || kind == 'auto_answer') &&
         input['confirmBilling'] != true) {
       throw const _Fault(400, '请确认可能产生的模型费用');
     }
@@ -1499,7 +1803,7 @@ class RelayServer {
           );
           if (dispatch.found) {
             hits.add({
-              'time': DateTime.now().toIso8601String(),
+              'time': DateTime.now().toUtc().toIso8601String(),
               if (dispatch.classification != null)
                 'classification': dispatch.classification!.toJson(),
               if (dispatch.signResult != null)
@@ -1698,7 +2002,10 @@ class RelayServer {
     final method = request.method;
     if (parts.length == 2 && method == 'GET') {
       final params = request.uri.queryParameters;
-      final since = (int.tryParse(params['since'] ?? '') ?? 0).clamp(0, 1 << 30);
+      final since = (int.tryParse(params['since'] ?? '') ?? 0).clamp(
+        0,
+        1 << 30,
+      );
       final limit = (int.tryParse(params['limit'] ?? '') ?? 50).clamp(1, 200);
       Set<String>? categories;
       if (params.containsKey('categories')) {
@@ -1897,7 +2204,9 @@ class RelayServer {
       final currentIds = <String>{};
       for (final raw in list.whereType<Map>()) {
         final item = jsonMap(raw);
-        final lessonId = (item['lessonId'] ?? item['id'] ?? '').toString().trim();
+        final lessonId = (item['lessonId'] ?? item['id'] ?? '')
+            .toString()
+            .trim();
         if (lessonId.isEmpty) continue;
         currentIds.add(lessonId);
         if (_knownLessonIds.add(lessonId)) {
@@ -2139,9 +2448,9 @@ class RelayServer {
       final hasApiKey = (await agent.configStore.readApiKey())
           .trim()
           .isNotEmpty;
-      final hasDashscopeKey = (await readSecret('dashscope_key'))
-          .trim()
-          .isNotEmpty;
+      final hasDashscopeKey = (await readSecret(
+        'dashscope_key',
+      )).trim().isNotEmpty;
       return {
         'config': config.toJson(),
         'hasApiKey': hasApiKey,
@@ -2157,14 +2466,14 @@ class RelayServer {
       await agent.configStore.saveConfig(next);
       final rawKey = body['apiKey']?.toString().trim() ?? '';
       if (rawKey.isNotEmpty) {
-        await store.setSecret(AgentConfigStore.apiKeySecretName, rawKey);
+        await writeSecret(AgentConfigStore.apiKeySecretName, rawKey);
       }
       final hasApiKey = (await agent.configStore.readApiKey())
           .trim()
           .isNotEmpty;
-      final hasDashscopeKey = (await readSecret('dashscope_key'))
-          .trim()
-          .isNotEmpty;
+      final hasDashscopeKey = (await readSecret(
+        'dashscope_key',
+      )).trim().isNotEmpty;
       return {
         'config': next.toJson(),
         'hasApiKey': hasApiKey,
@@ -2212,7 +2521,9 @@ class RelayServer {
       }
       final rawId = (body['id'] ?? '').toString().trim();
       final tpl = PromptTemplate(
-        id: rawId.isEmpty ? 'tpl_${DateTime.now().microsecondsSinceEpoch}' : rawId,
+        id: rawId.isEmpty
+            ? 'tpl_${DateTime.now().microsecondsSinceEpoch}'
+            : rawId,
         name: name,
         category: (body['category'] ?? '自定义').toString(),
         description: (body['description'] ?? '').toString(),
@@ -2322,9 +2633,8 @@ class RelayServer {
         case 'homework':
           final record = await agent.handleQuizOrHomeworkCallback(
             platform: (body['platform'] ?? 'rain_classroom').toString(),
-            title:
-                (body['title'] ?? (type == 'homework' ? '课堂作业' : '随堂练习'))
-                    .toString(),
+            title: (body['title'] ?? (type == 'homework' ? '课堂作业' : '随堂练习'))
+                .toString(),
             content: (body['content'] ?? '').toString(),
             courseId: body['courseId']?.toString(),
             classId: body['classId']?.toString(),
@@ -2447,10 +2757,7 @@ class RelayServer {
         final body = await _body(request);
         final platform = (body['platform'] ?? 'all').toString();
         final summary = await autoSign.triggerNow(platform: platform);
-        return {
-          'summary': summary,
-          'status': autoSign.statusPayload(),
-        };
+        return {'summary': summary, 'status': autoSign.statusPayload()};
       case 'test-webhook' when method == 'POST':
         final body = await _body(request);
         final url = body['url']?.toString();
@@ -2493,4 +2800,10 @@ class _QrLoginSession {
   final String sessionId;
   final DateTime until;
   _QrLoginSession(this.platform, this.sessionId, this.until);
+}
+
+class _SchoolChallenge {
+  final HfutApi api;
+  final DateTime until;
+  _SchoolChallenge(this.api, this.until);
 }

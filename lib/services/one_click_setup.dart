@@ -11,6 +11,8 @@ import '../models/course.dart';
 import 'live_schedule.dart';
 import 'mobile_services.dart';
 import 'relay_push.dart';
+import 'campus_time.dart';
+export 'campus_time.dart' show campusUtcOffset, campusNow, campusToUtc;
 
 /// 一键配置的执行端
 enum SetupTarget { local, remote }
@@ -41,36 +43,6 @@ const hfutCampusPresets = <CampusPreset>[
     GeoPoint(address: '合肥工业大学宣城校区', lat: 30.925600, lng: 118.722000),
   ),
 ];
-
-/// 学校课表时间均为北京时间（UTC+8），与设备时区无关
-const campusUtcOffset = Duration(hours: 8);
-
-/// 当前的北京时间墙钟（不带时区的本地 DateTime，可直接与课表时间比较）
-DateTime campusNow() {
-  final t = DateTime.now().toUtc().add(campusUtcOffset);
-  return DateTime(
-    t.year,
-    t.month,
-    t.day,
-    t.hour,
-    t.minute,
-    t.second,
-    t.millisecond,
-  );
-}
-
-/// 把课表墙钟时间（北京时间）换算为 UTC，避免设备时区不是 UTC+8 时预约错位
-DateTime campusToUtc(DateTime wall) => wall.isUtc
-    ? wall
-    : DateTime.utc(
-        wall.year,
-        wall.month,
-        wall.day,
-        wall.hour,
-        wall.minute,
-        wall.second,
-        wall.millisecond,
-      ).subtract(campusUtcOffset);
 
 /// 一次「上课扫直播 PPT 二维码」预约计划
 class ScanBookingPlan {

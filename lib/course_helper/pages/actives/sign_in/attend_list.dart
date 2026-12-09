@@ -8,6 +8,7 @@ import '../../../widgets/accounts_selector.dart';
 import '../../../widgets/avatar.dart';
 import '../../../widgets/sub_page_bar.dart';
 import 'sign_in.dart';
+import '../../../../services/campus_time.dart';
 
 class AttendListWidget extends StatefulWidget {
   final SignInPageState state;
@@ -117,7 +118,7 @@ class _AttendListWidgetState extends State<AttendListWidget> {
     final double longitude = signData['longitude'];
     final double latitude = signData['latitude'];
 
-    final dateTime = DateTime.fromMillisecondsSinceEpoch(updateTime);
+    final dateTime = campusFromMillis(updateTime);
     final timeFormatted =
         '${dateTime.month.toString().padLeft(2, '0')}-${dateTime.day.toString().padLeft(2, '0')} ${dateTime.hour.toString().padLeft(2, '0')}:${dateTime.minute.toString().padLeft(2, '0')}';
 

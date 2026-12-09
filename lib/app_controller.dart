@@ -36,6 +36,7 @@ import 'services/relay_push.dart';
 import 'services/storage.dart';
 import 'services/course_visibility.dart';
 import 'course_helper/services/auto_sign_controller.dart';
+import 'services/campus_time.dart';
 
 class AppController extends ChangeNotifier {
   final AppStorage storage;
@@ -93,7 +94,7 @@ class AppController extends ChangeNotifier {
   String message = '';
   String error = '';
   int page = 0;
-  DateTime calendarDate = DateTime.now();
+  DateTime calendarDate = campusNow();
   String query = '';
   String subject = '';
   String libraryQuery = '';
@@ -733,7 +734,11 @@ class AppController extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> connectRelay(String token, String origin) async {
+  Future<void> connectRelay(
+    String token,
+    String origin, {
+    bool refreshAfter = true,
+  }) async {
     final generation = _generation;
     if (!settings.usingRelay ||
         settings.effectiveRelayBase != origin ||
@@ -755,7 +760,7 @@ class AppController extends ChangeNotifier {
       unawaited(localAutoSign.stop());
     }
     _notify();
-    await refresh();
+    if (refreshAfter) await refresh();
   }
 
   Future<void> refresh() async {
@@ -1114,8 +1119,7 @@ class AppController extends ChangeNotifier {
   }
 
   static List<Course> demoCourses() {
-    final today = DateTime.now();
-    final start = DateTime(today.year, today.month, today.day);
+    final start = campusToday();
     return List.generate(24, (i) {
       final day = start.add(Duration(days: i ~/ 3 - 4));
       final hour = [8, 10, 14][i % 3];

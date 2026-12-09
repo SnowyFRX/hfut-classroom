@@ -109,8 +109,7 @@ class TunnelPeerInfo {
 
   bool get isLocal => cost.trim().toLowerCase() == 'local';
 
-  bool get isP2p =>
-      !isLocal && cost.trim().toLowerCase().contains('p2p');
+  bool get isP2p => !isLocal && cost.trim().toLowerCase().contains('p2p');
 
   bool get isRelay =>
       !isLocal && !isP2p && cost.trim().isNotEmpty && cost.trim() != '-';
@@ -241,26 +240,33 @@ class RelayShareBundle {
       final padded = payload + '=' * ((4 - payload.length % 4) % 4);
       final decoded = jsonDecode(utf8.decode(base64Url.decode(padded)));
       if (decoded is! Map) return null;
-      final map = Map<String, dynamic>.from(decoded);
-      final rawPort = map['p2pTargetPort'];
-      final port = rawPort is int
-          ? rawPort
-          : (int.tryParse('$rawPort') ?? 8765);
-      return RelayShareBundle(
-        mode: '${map['mode'] ?? 'dual'}',
-        relayUrl: '${map['relayUrl'] ?? ''}'.trim(),
-        accessKey: '${map['accessKey'] ?? ''}'.trim(),
-        p2pPeerUrl: '${map['p2pPeerUrl'] ?? ''}'.trim(),
-        p2pNetworkName: '${map['p2pNetworkName'] ?? ''}'.trim(),
-        p2pNetworkSecret: '${map['p2pNetworkSecret'] ?? ''}'.trim(),
-        p2pTargetVirtualIp:
-            '${map['p2pTargetVirtualIp'] ?? '10.144.144.20'}'.trim(),
-        p2pTargetPort: port.clamp(1, 65535),
-        hostNodeName: '${map['hostNodeName'] ?? ''}'.trim(),
-        deviceToken: '${map['deviceToken'] ?? ''}'.trim(),
-      );
+      return fromJson(Map<String, dynamic>.from(decoded));
     } catch (_) {
       return null;
     }
   }
+
+  static RelayShareBundle fromJson(Map<String, dynamic> map) {
+    final rawPort = map['p2pTargetPort'];
+    final port = rawPort is int ? rawPort : (int.tryParse('$rawPort') ?? 8765);
+    return RelayShareBundle(
+      mode: '${map['mode'] ?? 'dual'}',
+      relayUrl: '${map['relayUrl'] ?? ''}'.trim(),
+      accessKey: '${map['accessKey'] ?? ''}'.trim(),
+      p2pPeerUrl: '${map['p2pPeerUrl'] ?? ''}'.trim(),
+      p2pNetworkName: '${map['p2pNetworkName'] ?? ''}'.trim(),
+      p2pNetworkSecret: '${map['p2pNetworkSecret'] ?? ''}'.trim(),
+      p2pTargetVirtualIp: '${map['p2pTargetVirtualIp'] ?? '10.144.144.20'}'
+          .trim(),
+      p2pTargetPort: port.clamp(1, 65535),
+      hostNodeName: '${map['hostNodeName'] ?? ''}'.trim(),
+      deviceToken: '${map['deviceToken'] ?? ''}'.trim(),
+    );
+  }
+
+  bool get hasP2p =>
+      p2pPeerUrl.isNotEmpty &&
+      p2pNetworkName.isNotEmpty &&
+      p2pNetworkSecret.isNotEmpty &&
+      p2pTargetVirtualIp.isNotEmpty;
 }

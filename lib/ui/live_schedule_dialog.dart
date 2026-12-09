@@ -6,6 +6,7 @@ import '../models/course.dart';
 import '../services/live_schedule.dart';
 import '../services/platform_support.dart';
 import 'common.dart';
+import '../services/campus_time.dart';
 
 Future<void> showLiveSchedule(BuildContext context, AppController app) =>
     showDialog<void>(
@@ -115,7 +116,7 @@ Future<void> scheduleCourse(
               child: const Text('取消'),
             ),
             FilledButton(
-              onPressed: end.isAfter(DateTime.now())
+              onPressed: end.isAfter(campusNow())
                   ? () => Navigator.pop(
                       context,
                       ScheduledLive(course, at, end, selected.toList(), scan),

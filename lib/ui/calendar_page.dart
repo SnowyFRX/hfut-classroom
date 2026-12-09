@@ -10,6 +10,7 @@ import 'course_visibility.dart';
 import 'course_search.dart';
 import 'phone_calendar.dart';
 import 'phone_ui.dart';
+import '../services/campus_time.dart';
 
 class CalendarPage extends StatefulWidget {
   final AppController app;
@@ -105,7 +106,7 @@ class _CalendarPageState extends State<CalendarPage> {
                 icon: Icon(Icons.chevron_right),
               ),
               TextButton(
-                onPressed: () => app.selectDate(DateTime.now()),
+                onPressed: () => app.selectDate(campusNow()),
                 child: Text('今天'),
               ),
               SizedBox(width: 8),
@@ -278,7 +279,7 @@ class _CalendarPageState extends State<CalendarPage> {
                 const SizedBox(width: 58),
                 ...List.generate(7, (i) {
                   final day = startOfWeek.add(Duration(days: i));
-                  final today = DateUtils.isSameDay(day, DateTime.now());
+                  final today = DateUtils.isSameDay(day, campusNow());
                   return Expanded(
                     child: InkWell(
                       onTap: () {
@@ -524,7 +525,7 @@ class _CalendarPageState extends State<CalendarPage> {
                             alpha: .45,
                           ),
                         ),
-                        color: DateUtils.isSameDay(day, DateTime.now())
+                        color: DateUtils.isSameDay(day, campusNow())
                             ? context.palette.accent.withValues(alpha: .07)
                             : null,
                       ),

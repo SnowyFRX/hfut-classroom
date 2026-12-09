@@ -7,6 +7,7 @@ import '../models/course.dart';
 import '../models/job.dart';
 import 'common.dart';
 import 'relay_dialogs.dart';
+import '../services/campus_time.dart';
 
 /// 从课次录像列表中按通道偏好挑出最适合提取语音的媒体源
 MediaSource? pickTranscriptSource(
@@ -71,9 +72,9 @@ Future<BatchTranscriptOptions?> showBatchTranscriptDialog(
 }) async {
   var scheduled = false;
   var channel = 'auto';
-  var chosenTime = DateTime.now().add(const Duration(minutes: 10));
+  var chosenTime = campusNow().add(const Duration(minutes: 10));
 
-  final nowForLabel = DateTime.now();
+  final nowForLabel = campusNow();
   final tonight23 = DateTime(
     nowForLabel.year,
     nowForLabel.month,
@@ -91,7 +92,7 @@ Future<BatchTranscriptOptions?> showBatchTranscriptDialog(
       builder: (dialogContext, setState) {
         final palette = dialogContext.palette;
         Future<void> pickCustomDateTime() async {
-          final now = DateTime.now();
+          final now = campusNow();
           final pickedDate = await showDatePicker(
             context: dialogContext,
             initialDate: chosenTime.isAfter(now) ? chosenTime : now,
@@ -111,7 +112,7 @@ Future<BatchTranscriptOptions?> showBatchTranscriptDialog(
             pickedTime.hour,
             pickedTime.minute,
           );
-          if (!combined.isAfter(DateTime.now())) {
+          if (!combined.isAfter(campusNow())) {
             toast(dialogContext, '请选择晚于当前时刻的未来时间', error: true);
             return;
           }
@@ -158,8 +159,8 @@ Future<BatchTranscriptOptions?> showBatchTranscriptDialog(
                       selected: scheduled,
                       onSelected: (_) => setState(() {
                         scheduled = true;
-                        if (!chosenTime.isAfter(DateTime.now())) {
-                          chosenTime = DateTime.now().add(
+                        if (!chosenTime.isAfter(campusNow())) {
+                          chosenTime = campusNow().add(
                             const Duration(minutes: 10),
                           );
                         }
@@ -176,7 +177,7 @@ Future<BatchTranscriptOptions?> showBatchTranscriptDialog(
                       ActionChip(
                         label: const Text('10 分钟后'),
                         onPressed: () => setState(
-                          () => chosenTime = DateTime.now().add(
+                          () => chosenTime = campusNow().add(
                             const Duration(minutes: 10),
                           ),
                         ),
@@ -184,7 +185,7 @@ Future<BatchTranscriptOptions?> showBatchTranscriptDialog(
                       ActionChip(
                         label: const Text('30 分钟后'),
                         onPressed: () => setState(
-                          () => chosenTime = DateTime.now().add(
+                          () => chosenTime = campusNow().add(
                             const Duration(minutes: 30),
                           ),
                         ),
@@ -192,7 +193,7 @@ Future<BatchTranscriptOptions?> showBatchTranscriptDialog(
                       ActionChip(
                         label: const Text('1 小时后'),
                         onPressed: () => setState(
-                          () => chosenTime = DateTime.now().add(
+                          () => chosenTime = campusNow().add(
                             const Duration(hours: 1),
                           ),
                         ),
@@ -272,7 +273,7 @@ Future<BatchTranscriptOptions?> showBatchTranscriptDialog(
               onPressed: () => Navigator.pop(
                 dialogContext,
                 BatchTranscriptOptions(
-                  scheduledAt: scheduled ? chosenTime : null,
+                  scheduledAt: scheduled ? campusToUtc(chosenTime) : null,
                   channelPreference: channel,
                 ),
               ),
@@ -366,7 +367,7 @@ Future<BatchTranscriptResult?> runBatchCourseTranscript(
   if (context.mounted) {
     final whenText = opts.scheduledAt == null
         ? ''
-        : '（定时 ${DateFormat('MM-dd HH:mm').format(opts.scheduledAt!.toLocal())}）';
+        : '（定时 ${DateFormat('MM-dd HH:mm').format(toCampus(opts.scheduledAt!))}）';
     if (queued > 0) {
       final notes = [
         if (skippedNoRecording > 0) '跳过 $skippedNoRecording 节无录像',
@@ -433,7 +434,7 @@ Future<int> runBatchLocalMediaTranscript(
   if (context.mounted) {
     final whenText = scheduledAt == null
         ? ''
-        : '（定时 ${DateFormat('MM-dd HH:mm').format(scheduledAt.toLocal())}）';
+        : '（定时 ${DateFormat('MM-dd HH:mm').format(toCampus(scheduledAt))}）';
     final label = kind == JobKind.transcript ? '转写' : '音频提取';
     toast(context, '已将 ${valid.length} 个本地媒体加入$label队列$whenText');
   }

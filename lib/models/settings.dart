@@ -1,3 +1,4 @@
+import '../pairing/pair_code.dart' show defaultPairBrokerUrl;
 import 'live_playback.dart';
 
 /// 客户端连接学校 / 中继的网络模式
@@ -41,6 +42,9 @@ class AppSettings {
   String p2pTargetVirtualIp;
   int p2pTargetPort;
   int p2pLocalPort;
+
+  /// 配对码中转服务地址（默认内置公网服务器）
+  String pairBrokerUrl;
 
   // 桌面端胖客户端（Host 模式）配置
   bool hostAutoStart;
@@ -98,6 +102,7 @@ class AppSettings {
     this.p2pTargetVirtualIp = '10.144.144.10',
     this.p2pTargetPort = 8765,
     this.p2pLocalPort = 18766,
+    this.pairBrokerUrl = defaultPairBrokerUrl,
     this.hostAutoStart = false,
     this.hostPort = 8765,
     this.hostPublicUrl = '',
@@ -172,6 +177,7 @@ class AppSettings {
     'p2pTargetVirtualIp': p2pTargetVirtualIp,
     'p2pTargetPort': p2pTargetPort,
     'p2pLocalPort': p2pLocalPort,
+    'pairBrokerUrl': pairBrokerUrl,
     'hostAutoStart': hostAutoStart,
     'hostPort': hostPort,
     'hostPublicUrl': hostPublicUrl,
@@ -236,6 +242,7 @@ class AppSettings {
               : '10.144.144.10',
       p2pTargetPort: portOr(v['p2pTargetPort'], 8765),
       p2pLocalPort: portOr(v['p2pLocalPort'], 18766),
+      pairBrokerUrl: pairBrokerOrigin(v['pairBrokerUrl']),
       hostAutoStart: v['hostAutoStart'] == true,
       hostPort: portOr(v['hostPort'], 8765),
       hostPublicUrl:
@@ -275,6 +282,22 @@ class AppSettings {
       autoSignLocal: v['autoSignLocal'] == true,
     );
   }
+}
+
+/// 配对中转地址允许带路径前缀（如 `https://host/rdv`），非法时回退内置地址
+String pairBrokerOrigin(Object? raw) {
+  final text = '${raw ?? ''}'.trim().replaceAll(RegExp(r'/+$'), '');
+  final uri = Uri.tryParse(text);
+  if (uri == null ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasQuery ||
+      uri.hasFragment) {
+    return defaultPairBrokerUrl;
+  }
+  final local = uri.host == '127.0.0.1' || uri.host == 'localhost';
+  if (uri.scheme == 'https' || (uri.scheme == 'http' && local)) return text;
+  return defaultPairBrokerUrl;
 }
 
 Uri? relayOrigin(String value) {

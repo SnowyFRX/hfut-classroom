@@ -12,6 +12,7 @@ import 'helper_cli.dart';
 import 'jobs.dart';
 import 'relay_cli.dart';
 import 'store.dart';
+import '../services/campus_time.dart';
 
 class CliFailure implements Exception {
   final String code;
@@ -96,6 +97,9 @@ ArgParser cliParser() {
     'delay',
     'mode',
     'relay-url',
+    'code',
+    'prefer',
+    'broker-url',
     'since',
     'categories',
     'enabled',
@@ -180,6 +184,10 @@ const commandHelp = <String, String>{
   'relay mode':
       '[--mode direct|relay|p2p|external --relay-url URL --relay-token-stdin --relay-access-key-stdin]；查看或切换直连/中继/P2P打洞模式',
   'relay status': '[--relay-url URL]；检查当前连接模式及中继 /healthz 连通性',
+  'relay join':
+      '--code XXXX-XXXX [--prefer https|p2p --broker-url URL]；输入配对码加入中继，自动写入线路、密钥与设备凭据',
+  'relay pair-code':
+      '[--wait --relay-url URL --broker-url URL]；已连接中继时生成 8 位配对码邀请其他设备',
   'relay pair': '[--relay-url URL --output pair_qr.png --wait --timeout 180]；配对中继设备',
   'relay p2p-config':
       '[--role host|client --peer-url URL --network-name NAME --network-secret-stdin --virtual-ip IP --target-ip IP --target-port PORT --local-port PORT --rpc-port PORT]；配置并生成 EasyTier --no-tun 配置文件',
@@ -392,8 +400,18 @@ class CliContext {
 
   Future<void> authenticate() async {
     if (_authenticated) return;
-    final token = await credential('HFUT_TOKEN', 'session_token');
+    // 中继模式下用配对得到的设备凭据，而不是学校会话
+    final token = usingRelay
+        ? await credential('RELAY_TOKEN', 'relay_token')
+        : await credential('HFUT_TOKEN', 'session_token');
     if (token.isEmpty) {
+      if (usingRelay) {
+        throw const CliFailure(
+          'authentication_required',
+          '尚未配对中继，请运行 relay join --code 配对码。',
+          3,
+        );
+      }
       throw const CliFailure(
         'authentication_required',
         '请先在桌面端登录，或使用 auth challenge/login/token。',
@@ -941,8 +959,8 @@ class CliContext {
 }
 
 DateTime parseDay(String value) {
-  final now = DateTime.now();
-  final today = DateTime(now.year, now.month, now.day);
+  // today / yesterday 按北京时间划分
+  final today = campusToday();
   if (value == 'today') return today;
   if (value == 'yesterday') return today.subtract(const Duration(days: 1));
   if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) {

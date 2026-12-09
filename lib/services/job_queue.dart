@@ -11,6 +11,7 @@ import 'hfut_api.dart';
 import 'process_tools.dart';
 import 'storage.dart';
 import 'job_history.dart';
+import 'campus_time.dart';
 
 class JobQueue extends ChangeNotifier {
   final AppStorage storage;
@@ -73,7 +74,7 @@ class JobQueue extends ChangeNotifier {
       kind: kind,
       notBefore: scheduledAt,
       stage: scheduledAt != null
-          ? '已预约 ${DateFormat('MM-dd HH:mm').format(scheduledAt.toLocal())} 开始'
+          ? '已预约 ${DateFormat('MM-dd HH:mm').format(toCampus(scheduledAt))} 开始'
           : '等待处理',
     );
     jobs.insert(0, job);

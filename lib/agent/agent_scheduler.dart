@@ -5,20 +5,23 @@ import 'package:cron/cron.dart';
 import 'agent_config.dart';
 import 'classroom_agent.dart';
 import 'cli_tools.dart';
+import '../services/campus_time.dart';
 
 /// 定时转文字任务执行回调（对接不同宿主：Relay / Client / CLI）
 typedef AgentScheduledTranscribeCallback = Future<AgentTranscribeResult> Function(
   AgentScheduledTask task,
 );
 
-/// 基于 package:cron 的纯 Dart Agent 定时任务调度引擎
+/// Agent 定时任务调度引擎：Cron 表达式与单次预约时间一律按北京时间（UTC+8）计算
 class AgentTaskScheduler {
   final AgentConfigStore configStore;
   final ClassroomAgent agent;
   final AgentScheduledTranscribeCallback? onTranscribeTask;
   final AgentPushAlertCallback? onPushAlert;
 
-  Cron? _cron;
+  Timer? _minuteAlign;
+  Timer? _minuteTicker;
+  final Map<String, Schedule> _cronTasks = {};
   final List<Timer> _oneShotTimers = [];
   final Set<String> _runningTaskIds = {};
   bool _running = false;
@@ -50,30 +53,51 @@ class AgentTaskScheduler {
   Future<void> start() async {
     await stop();
     _running = true;
-    final cron = Cron();
-    _cron = cron;
-
     final tasks = await configStore.loadSchedules();
-    final now = DateTime.now();
 
     for (final task in tasks) {
       if (!task.enabled) continue;
 
       final expr = task.cronExpr.trim();
       if (expr.isNotEmpty && validateCron(expr)) {
-        cron.schedule(Schedule.parse(expr), () async {
-          await runNow(task.id);
-        });
+        _cronTasks[task.id] = Schedule.parse(expr);
       }
 
       if (task.runAt != null) {
-        final delay = task.runAt!.difference(now);
+        // 不带时区的预约时间按北京时间理解
+        final delay = untilCampus(task.runAt!);
         if (!delay.isNegative) {
           final timer = Timer(delay, () async {
             await runNow(task.id);
           });
           _oneShotTimers.add(timer);
         }
+      }
+    }
+    if (_cronTasks.isNotEmpty) _startMinuteTicker();
+  }
+
+  /// 每分钟整点（北京时间与 UTC 只差整小时，分钟边界一致）检查 Cron 表达式
+  void _startMinuteTicker() {
+    final now = DateTime.now();
+    final next = DateTime(now.year, now.month, now.day, now.hour, now.minute)
+        .add(const Duration(minutes: 1));
+    _minuteAlign = Timer(next.difference(now), () {
+      _tickCron();
+      _minuteTicker = Timer.periodic(
+        const Duration(minutes: 1),
+        (_) => _tickCron(),
+      );
+    });
+  }
+
+  void _tickCron() {
+    if (!_running) return;
+    final t = campusNow();
+    final minute = DateTime(t.year, t.month, t.day, t.hour, t.minute);
+    for (final entry in _cronTasks.entries) {
+      if (entry.value.shouldRunAt(minute)) {
+        unawaited(runNow(entry.key).then((_) {}, onError: (Object _) {}));
       }
     }
   }
@@ -85,11 +109,11 @@ class AgentTaskScheduler {
       timer.cancel();
     }
     _oneShotTimers.clear();
-    final cron = _cron;
-    _cron = null;
-    if (cron != null) {
-      await cron.close();
-    }
+    _minuteAlign?.cancel();
+    _minuteTicker?.cancel();
+    _minuteAlign = null;
+    _minuteTicker = null;
+    _cronTasks.clear();
   }
 
   /// 重新加载任务配置并重启调度
@@ -332,7 +356,7 @@ class AgentTaskScheduler {
       };
 
   String _todayDate() {
-    final now = DateTime.now();
+    final now = campusNow();
     final m = now.month.toString().padLeft(2, '0');
     final d = now.day.toString().padLeft(2, '0');
     return '${now.year}-$m-$d';

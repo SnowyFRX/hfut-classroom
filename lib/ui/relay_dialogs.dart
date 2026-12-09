@@ -16,6 +16,7 @@ import '../services/qr_decode.dart';
 import 'common.dart';
 import 'phone_ui.dart';
 import 'relay_push_section.dart';
+import '../services/campus_time.dart';
 
 Future<void> showRelayPair(BuildContext context, AppController app) =>
     showDialog<void>(context: context, builder: (_) => _RelayPair(app));
@@ -690,9 +691,9 @@ class _RelayJobListState extends State<_RelayJobList> {
           title: Text('$kind · $state'),
           subtitle: job['notBefore'] is String
               ? Text(
-                  DateTime.parse(
-                    job['notBefore'] as String,
-                  ).toLocal().toString().substring(0, 16),
+                  toCampus(
+                    DateTime.parse(job['notBefore'] as String),
+                  ).toString().substring(0, 16),
                 )
               : null,
           children: [

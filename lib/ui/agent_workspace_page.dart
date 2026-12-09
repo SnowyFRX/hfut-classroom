@@ -17,6 +17,7 @@ import '../app_controller.dart';
 import '../cli/store.dart';
 import '../course_helper/push/notification.dart';
 import 'common.dart';
+import '../services/campus_time.dart';
 
 enum _AgentView { chat, templates, schedules, policy }
 
@@ -310,7 +311,7 @@ class _AgentWorkspacePageState extends State<AgentWorkspacePage> {
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _loadError = '$e');
+      setState(() => _loadError = relayErrorText(e));
     }
   }
 
@@ -415,7 +416,7 @@ class _AgentWorkspacePageState extends State<AgentWorkspacePage> {
         }
       });
     } catch (e) {
-      if (mounted) toast(context, '删除会话失败：$e', error: true);
+      if (mounted) toast(context, '删除会话失败：${relayErrorText(e)}', error: true);
     }
   }
 
@@ -440,7 +441,7 @@ class _AgentWorkspacePageState extends State<AgentWorkspacePage> {
         _pendingAttachments.addAll(picked);
       });
     } catch (e) {
-      if (mounted) toast(context, '添加附件失败：$e', error: true);
+      if (mounted) toast(context, '添加附件失败：${relayErrorText(e)}', error: true);
     }
   }
 
@@ -499,10 +500,10 @@ class _AgentWorkspacePageState extends State<AgentWorkspacePage> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _activeTurn?.error = '$e';
+          _activeTurn?.error = relayErrorText(e);
           _activeTurn?.statusText = '执行失败';
         });
-        toast(context, '执行指令失败：$e', error: true);
+        toast(context, '执行指令失败：${relayErrorText(e)}', error: true);
       }
     } finally {
       if (mounted) {
@@ -814,7 +815,7 @@ class _AgentWorkspacePageState extends State<AgentWorkspacePage> {
       await _loadAll();
       if (mounted) toast(context, '已保存模板「${template.name}」');
     } catch (e) {
-      if (mounted) toast(context, '保存模板失败：$e', error: true);
+      if (mounted) toast(context, '保存模板失败：${relayErrorText(e)}', error: true);
     }
   }
 
@@ -834,13 +835,13 @@ class _AgentWorkspacePageState extends State<AgentWorkspacePage> {
       await _loadAll();
       if (mounted) toast(context, '已删除模板「${template.name}」');
     } catch (e) {
-      if (mounted) toast(context, '删除模板失败：$e', error: true);
+      if (mounted) toast(context, '删除模板失败：${relayErrorText(e)}', error: true);
     }
   }
 
   /// 一键填入模板到对话输入框
   void _applyTemplateToChat(PromptTemplate template) {
-    final now = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    final now = DateFormat('yyyy-MM-dd').format(campusNow());
     final rendered = template.render({
       'course': widget.app.courses.isNotEmpty
           ? widget.app.courses.first.subject
@@ -884,7 +885,7 @@ class _AgentWorkspacePageState extends State<AgentWorkspacePage> {
       await _loadAll();
       if (mounted) toast(context, '已保存定时任务「${task.name}」');
     } catch (e) {
-      if (mounted) toast(context, '保存定时任务失败：$e', error: true);
+      if (mounted) toast(context, '保存定时任务失败：${relayErrorText(e)}', error: true);
     }
   }
 
@@ -905,7 +906,7 @@ class _AgentWorkspacePageState extends State<AgentWorkspacePage> {
       await _loadAll();
       if (mounted) toast(context, '已删除定时任务「${task.name}」');
     } catch (e) {
-      if (mounted) toast(context, '删除定时任务失败：$e', error: true);
+      if (mounted) toast(context, '删除定时任务失败：${relayErrorText(e)}', error: true);
     }
   }
 
@@ -926,7 +927,7 @@ class _AgentWorkspacePageState extends State<AgentWorkspacePage> {
       await _loadAll();
       if (mounted) toast(context, '已执行定时任务「${task.name}」');
     } catch (e) {
-      if (mounted) toast(context, '执行定时任务失败：$e', error: true);
+      if (mounted) toast(context, '执行定时任务失败：${relayErrorText(e)}', error: true);
     } finally {
       if (mounted) setState(() => _runningScheduleId = null);
     }
@@ -983,7 +984,7 @@ class _AgentWorkspacePageState extends State<AgentWorkspacePage> {
         toast(context, '智能体策略已保存');
       }
     } catch (e) {
-      if (mounted) toast(context, '保存策略失败：$e', error: true);
+      if (mounted) toast(context, '保存策略失败：${relayErrorText(e)}', error: true);
     } finally {
       if (mounted) setState(() => _savingPolicy = false);
     }
@@ -2486,7 +2487,7 @@ class _SchedulesView extends StatelessWidget {
                                   ),
                                 if (task.runAt != null)
                                   Text(
-                                    '预约: ${DateFormat('yyyy-MM-dd HH:mm').format(task.runAt!)}',
+                                    '预约: ${DateFormat('yyyy-MM-dd HH:mm').format(asCampusWall(task.runAt!))}',
                                     style: TextStyle(
                                       fontSize: 12,
                                       color: p.mutedText,
@@ -2608,7 +2609,7 @@ class _ScheduleEditorDialogState extends State<_ScheduleEditorDialog> {
   _ScheduleTimingMode _timingMode = _ScheduleTimingMode.daily;
   TimeOfDay _time = const TimeOfDay(hour: 21, minute: 0);
   final Set<int> _weekdays = {1, 3, 5};
-  DateTime _oneShotAt = DateTime.now().add(const Duration(hours: 1));
+  DateTime _oneShotAt = campusNow().add(const Duration(hours: 1));
   String _channel = 'auto';
   bool _autoSummarize = true;
   String? _templateId;
@@ -2635,7 +2636,7 @@ class _ScheduleEditorDialogState extends State<_ScheduleEditorDialog> {
       _notifyOnComplete = e.notifyOnComplete;
       if (e.runAt != null) {
         _timingMode = _ScheduleTimingMode.oneShot;
-        _oneShotAt = e.runAt!;
+        _oneShotAt = asCampusWall(e.runAt!);
       } else if (e.cronExpr.isNotEmpty) {
         _timingMode = _ScheduleTimingMode.customCron;
       }
@@ -2675,8 +2676,8 @@ class _ScheduleEditorDialogState extends State<_ScheduleEditorDialog> {
     final date = await showDatePicker(
       context: context,
       initialDate: _oneShotAt,
-      firstDate: DateTime.now(),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
+      firstDate: campusToday(),
+      lastDate: campusNow().add(const Duration(days: 365)),
     );
     if (date == null || !mounted) return;
     final time = await showTimePicker(
@@ -3151,4 +3152,26 @@ class _TagPill extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 中继请求失败时取出中继返回的中文原因，而不是 Dio 的英文异常原文
+String relayErrorText(Object e) {
+  if (e is! DioException) return '$e';
+  var data = e.response?.data;
+  if (data is String) {
+    try {
+      data = jsonDecode(data);
+    } catch (_) {}
+  }
+  if (data is Map && '${data['message'] ?? ''}'.isNotEmpty) {
+    return '${data['message']}';
+  }
+  final code = e.response?.statusCode;
+  return switch (e.type) {
+    DioExceptionType.connectionTimeout ||
+    DioExceptionType.receiveTimeout ||
+    DioExceptionType.sendTimeout => '连接中继超时',
+    DioExceptionType.connectionError => '无法连接中继',
+    _ => code == null ? '中继请求失败' : '中继返回 HTTP $code',
+  };
 }

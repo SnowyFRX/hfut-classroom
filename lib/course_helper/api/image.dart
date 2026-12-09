@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import '../utils/encrypt.dart';
 import '../utils/logger.dart';
 import 'api_service.dart';
+import '../../services/campus_time.dart';
 
 class CXImageApi extends Api {
   CXImageApi([super.user]);
@@ -31,7 +32,7 @@ class CXImageApi extends Api {
       return imageFileData['objectid'];
     }
 
-    DateTime now = DateTime.now();
+    DateTime now = campusNow();
     final timestamp =
         "${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}";
     final milliseconds = DateTime.now().millisecond.toString().padLeft(3, '0');

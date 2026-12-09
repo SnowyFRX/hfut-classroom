@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hfut_live/services/campus_time.dart';
 import 'package:hfut_live/models/course.dart';
 import 'package:hfut_live/services/classroom_accounts.dart';
 import 'package:hfut_live/services/classroom_answer.dart';
@@ -277,7 +278,8 @@ void main() {
     final root = await Directory.systemTemp.createTemp('hfut-live-schedule-');
     addTearDown(() => root.delete(recursive: true));
     final storage = AppStorage(root);
-    final now = DateTime.now();
+    // 课堂预约是北京时间墙钟，与设备时区无关
+    final now = campusNow();
     final appointment = ScheduledLive(
       Course({'id': 'lesson', 'name': '定时课堂'}),
       now.subtract(const Duration(seconds: 1)),

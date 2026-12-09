@@ -11,6 +11,8 @@ import '../relay/tunnel_models.dart';
 import '../services/desktop_host_service.dart';
 import '../services/qr_decode.dart';
 import 'common.dart';
+import 'pair_code_dialogs.dart';
+import '../services/quick_connect.dart';
 
 /// 显示隧道运行日志与对端节点状态弹窗
 Future<void> showTunnelStatusDialog(
@@ -75,9 +77,9 @@ Future<void> showTunnelStatusDialog(
               child: SingleChildScrollView(
                 child: SelectableText(
                   [
-                    ...status.logs,
-                    if (secondaryStatus != null) ...secondaryStatus.logs,
-                  ].isEmpty
+                        ...status.logs,
+                        if (secondaryStatus != null) ...secondaryStatus.logs,
+                      ].isEmpty
                       ? '暂无运行日志。'
                       : [
                           ...status.logs,
@@ -162,6 +164,9 @@ class DesktopHostSection extends StatelessWidget {
   final ValueChanged<bool> onHostFrpEnabledChanged;
   final Future<void> Function() onSaveAndStart;
 
+  /// 一键开启主机会改写设置，完成后让设置页刷新表单
+  final VoidCallback? onSettingsReloaded;
+
   const DesktopHostSection({
     super.key,
     required this.app,
@@ -177,6 +182,7 @@ class DesktopHostSection extends StatelessWidget {
     required this.onHostP2pEnabledChanged,
     required this.onHostFrpEnabledChanged,
     required this.onSaveAndStart,
+    this.onSettingsReloaded,
   });
 
   Widget _field(
@@ -252,11 +258,7 @@ class DesktopHostSection extends StatelessWidget {
     toast(context, '已生成高强度随机密钥（保存设置后生效）');
   }
 
-  Future<void> _copyField(
-    BuildContext context,
-    String key,
-    String name,
-  ) async {
+  Future<void> _copyField(BuildContext context, String key, String name) async {
     final text = fields[key]!.text.trim();
     if (text.isEmpty) {
       toast(context, '$name为空，无需复制', error: true);
@@ -479,7 +481,10 @@ class DesktopHostSection extends StatelessWidget {
                   const SizedBox(height: 10),
                   SelectableText(
                     code,
-                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                    ),
                   ),
                 ],
               ),
@@ -773,12 +778,36 @@ class DesktopHostSection extends StatelessWidget {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : Icon(
-                          running ? Icons.stop_circle_outlined : Icons.play_arrow,
+                          running
+                              ? Icons.stop_circle_outlined
+                              : Icons.play_arrow,
                           size: 18,
                         ),
                   label: Text(running ? '停止本机主机' : '保存并启动本机主机'),
                 ),
-                FilledButton.tonalIcon(
+                if (!running)
+                  FilledButton.tonalIcon(
+                    onPressed: (!secretsReady || host.busy || saving)
+                        ? null
+                        : () => guarded(context, () async {
+                            await app.startHostQuick();
+                            onSettingsReloaded?.call();
+                            if (context.mounted) {
+                              toast(context, '主机已开启，点「生成配对码」邀请其他设备');
+                            }
+                          }),
+                    icon: const Icon(Icons.bolt, size: 18),
+                    label: const Text('一键开启主机'),
+                  ),
+                if (running)
+                  FilledButton.tonalIcon(
+                    onPressed: saving
+                        ? null
+                        : () => showCreatePairCode(context, app),
+                    icon: const Icon(Icons.pin_outlined, size: 18),
+                    label: const Text('生成配对码'),
+                  ),
+                OutlinedButton.icon(
                   onPressed: saving
                       ? null
                       : () => guarded(
@@ -809,7 +838,8 @@ class DesktopHostSection extends StatelessWidget {
                   label: const Text('刷新对端状态'),
                 ),
                 OutlinedButton.icon(
-                  onPressed: () => guarded(context, () => _showExportDialog(context)),
+                  onPressed: () =>
+                      guarded(context, () => _showExportDialog(context)),
                   icon: const Icon(Icons.ios_share_outlined, size: 18),
                   label: const Text('导出连接口令'),
                 ),

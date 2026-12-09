@@ -1,0 +1,14 @@
+# 放进公网 443 虚拟主机（与 /et-ws 同一个 server 块）。
+# 配对码中转服务只听 127.0.0.1:18780，由 Nginx 剥掉 /rdv 前缀后转发。
+# 不要放在 /pair/ 下：那里有 Basic Auth，会挡住客户端。
+location /rdv/ {
+    limit_except POST GET { deny all; }
+    client_max_body_size 32k;
+    proxy_pass http://127.0.0.1:18780/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header Connection "";
+    proxy_read_timeout 30s;
+    access_log off;
+}
