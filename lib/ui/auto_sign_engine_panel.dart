@@ -10,6 +10,7 @@ import '../classroom_core/chaoxing_location.dart';
 import '../classroom_core/geo_service.dart';
 import '../classroom_core/webhook_notifier.dart';
 import 'common.dart';
+import '../services/campus_time.dart';
 
 /// 全天候自动签到引擎控制面板（智能适配「中继端 24h 托管」与「本机运行」）
 class AutoSignEnginePanel extends StatefulWidget {
@@ -31,6 +32,7 @@ class _AutoSignEnginePanelState extends State<AutoSignEnginePanel> {
   int _effectivePollSec = 180;
   int _imCount = 0;
   int _imOnlineCount = 0;
+  List<String> _pollIssues = const [];
   bool _loading = true;
   bool _busy = false;
   bool _lastViaRelay = false;
@@ -91,8 +93,27 @@ class _AutoSignEnginePanelState extends State<AutoSignEnginePanel> {
       }
     }
 
+    // 账号轮询健康：连续失败（多为登录失效）时在面板上提示
+    final issues = <String>[];
+    final health = payload['health'];
+    if (health is Map) {
+      for (final platform in const ['cx', 'rain']) {
+        final accounts = health[platform] is Map
+            ? (health[platform] as Map)['accounts']
+            : null;
+        if (accounts is! Map) continue;
+        for (final v in accounts.values.whereType<Map>()) {
+          final failures = int.tryParse('${v['failures'] ?? 0}') ?? 0;
+          if (v['ok'] == true || failures < 2) continue;
+          final label = platform == 'rain' ? '雨课堂' : '学习通';
+          issues.add('$label 轮询连续失败 $failures 次：${v['lastError'] ?? ''}');
+        }
+      }
+    }
+
     _cfg = nextCfg;
     _events = nextEvents;
+    _pollIssues = issues;
     _running = payload['running'] == true;
     _allImConnected = payload['allImConnected'] == true;
     _effectivePollSec =
@@ -465,6 +486,8 @@ class _AutoSignEnginePanelState extends State<AutoSignEnginePanel> {
                       : '环信 IM 离线 $_imOnlineCount/$_imCount（收紧至 ${_effectivePollSec}s 轮询）',
                   _allImConnected ? p.successColor : Colors.orange,
                 ),
+                for (final issue in _pollIssues)
+                  _chip(p, issue, p.errorColor),
               ],
             ),
             const SizedBox(height: 10),
@@ -815,7 +838,7 @@ class _AutoSignEnginePanelState extends State<AutoSignEnginePanel> {
                         style: TextStyle(fontSize: 11, color: p.mutedText),
                       ),
                       trailing: Text(
-                        DateFormat('HH:mm:ss').format(ev.time.toLocal()),
+                        DateFormat('HH:mm:ss').format(toCampus(ev.time)),
                         style: TextStyle(fontSize: 11, color: p.mutedText),
                       ),
                     );

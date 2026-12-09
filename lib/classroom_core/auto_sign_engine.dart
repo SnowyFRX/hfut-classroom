@@ -239,6 +239,24 @@ class _ActivityTrack {
   bool ended = false;
 }
 
+/// 单个账号的轮询健康状态：会话失效时接口不会报 401，只会返回空数据，需要单独跟踪
+class _PollHealth {
+  DateTime? lastOkAt;
+  DateTime? firstFailAt;
+  DateTime? lastFailAt;
+  String lastError = '';
+  int failures = 0;
+  bool alerted = false;
+
+  Map<String, dynamic> toJson() => {
+    'ok': failures == 0,
+    if (lastOkAt != null) 'lastOkAt': lastOkAt!.toUtc().toIso8601String(),
+    if (lastFailAt != null) 'lastFailAt': lastFailAt!.toUtc().toIso8601String(),
+    'failures': failures,
+    if (lastError.isNotEmpty) 'lastError': lastError,
+  };
+}
+
 typedef AutoSignAlertCallback = FutureOr<void> Function({
   required String title,
   required String body,
@@ -252,12 +270,14 @@ class AutoSignEngine {
   static const _configFile = 'auto-sign-config.json';
   static const _eventsFile = 'auto-sign-events.json';
   static const _signedFile = 'auto-sign-signed.json';
+  static const _notifiedFile = 'auto-sign-notified.json';
   static const int maxEvents = 100;
   static const int maxAttempts = 3;
   static const List<int> retryBackoffSec = [60, 180, 600];
   static const Duration rainPollBase = Duration(seconds: 30);
   static const Duration rainJoinedCooldown = Duration(seconds: 45);
   static const int offlineFallbackPollSec = 45;
+
 
   final HelperStore helperStore;
   final HeadlessChaoxingClient chaoxing;
@@ -271,9 +291,16 @@ class AutoSignEngine {
   final AutoSignAlertCallback? onAlert;
   final void Function()? onStateChanged;
 
+  /// 账号连续轮询失败超过该时长才告警，避免网络抖动误报
+  final Duration healthAlertAfter;
+
   AutoSignConfig _config = const AutoSignConfig();
   final List<AutoSignEvent> _events = [];
   final Map<String, int> _localSignedMs = {};
+
+  /// 已推送过「需人工干预」的活动，落盘以免中继每次重启都重复告警
+  final Map<String, int> _notifiedMs = {};
+  final Map<String, _PollHealth> _health = {};
   final Map<String, _ActivityTrack> _tracks = {};
   final Map<String, DateTime> _probeCooldowns = {};
   final Map<String, EasemobMsyncClient> _imClients = {};
@@ -296,6 +323,7 @@ class AutoSignEngine {
     this.msyncFactory,
     this.onAlert,
     this.onStateChanged,
+    this.healthAlertAfter = const Duration(minutes: 5),
   }) : webhook = webhook ?? WebhookNotifier(),
        geoService = geoService ?? GeoService();
 
@@ -350,6 +378,17 @@ class AutoSignEngine {
         if (ms > cutoff) {
           _localSignedMs[entry.key.toString()] = ms;
         }
+      }
+    }
+    final rawNotified = await helperStore.store.read(_notifiedFile);
+    _notifiedMs.clear();
+    if (rawNotified is Map) {
+      final cutoff = DateTime.now()
+          .subtract(const Duration(days: 7))
+          .millisecondsSinceEpoch;
+      for (final entry in rawNotified.entries) {
+        final ms = int.tryParse('${entry.value}') ?? 0;
+        if (ms > cutoff) _notifiedMs[entry.key.toString()] = ms;
       }
     }
     _loaded = true;
@@ -565,10 +604,14 @@ class AutoSignEngine {
           courses = await chaoxing.courses(
             account,
             includeInactive: _config.scanInactiveCourses,
+            strict: true,
           );
-        } catch (_) {
+        } catch (e) {
+          await _reportHealth('cx', account, error: _errorText(e));
           continue;
         }
+        var failedCourses = 0;
+        Object? lastCourseError;
         for (final course in courses) {
           List<HelperActivity> acts;
           try {
@@ -578,7 +621,9 @@ class AutoSignEngine {
               classId: course.classId,
               cpi: course.cpi,
             );
-          } catch (_) {
+          } catch (e) {
+            failedCourses++;
+            lastCourseError = e;
             continue;
           }
           for (final act in acts) {
@@ -598,6 +643,13 @@ class AutoSignEngine {
             if (did) handled++;
           }
         }
+        await _reportHealth(
+          'cx',
+          account,
+          error: courses.isNotEmpty && failedCourses == courses.length
+              ? '全部课程的活动列表拉取失败：${_errorText(lastCourseError)}'
+              : null,
+        );
       }
     } finally {
       _cxBusy = false;
@@ -689,8 +741,10 @@ class AutoSignEngine {
     }
 
     if (outcome.status == 'need_action') {
-      if (!track.needActionNotified || trigger == 'manual') {
+      if ((!track.needActionNotified && !_notifiedMs.containsKey(signedKey)) ||
+          trigger == 'manual') {
         track.needActionNotified = true;
+        await _markNotified(signedKey);
         await _recordEvent(
           platform: 'cx',
           accountName: account.name,
@@ -739,10 +793,12 @@ class AutoSignEngine {
       for (final account in accounts) {
         List<dynamic> lessons;
         try {
-          lessons = await rain.onLesson(account);
-        } catch (_) {
+          lessons = await rain.onLesson(account, strict: true);
+        } catch (e) {
+          await _reportHealth('rain', account, error: _errorText(e));
           continue;
         }
+        await _reportHealth('rain', account);
         for (final raw in lessons.whereType<Map>()) {
           final lessonId = (raw['lessonId'] ?? '').toString();
           if (lessonId.isEmpty) continue;
@@ -816,8 +872,11 @@ class AutoSignEngine {
           } else if (res.status == 'ended') {
             track.ended = true;
           } else if (res.needsAction) {
-            if (!track.needActionNotified || trigger == 'manual') {
+            if ((!track.needActionNotified &&
+                    !_notifiedMs.containsKey(signedKey)) ||
+                trigger == 'manual') {
               track.needActionNotified = true;
+              await _markNotified(signedKey);
               await _recordEvent(
                 platform: 'rain',
                 accountName: account.name,
@@ -861,6 +920,70 @@ class AutoSignEngine {
   Future<void> _markLocalSigned(String key) async {
     _localSignedMs[key] = DateTime.now().millisecondsSinceEpoch;
     await helperStore.store.write(_signedFile, _localSignedMs);
+  }
+
+  Future<void> _markNotified(String key) async {
+    _notifiedMs[key] = DateTime.now().millisecondsSinceEpoch;
+    await helperStore.store.write(_notifiedFile, _notifiedMs);
+  }
+
+  static String _errorText(Object? e) {
+    final text = '$e'.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final cleaned = text.startsWith('Bad state: ') ? text.substring(11) : text;
+    return cleaned.length > 200 ? '${cleaned.substring(0, 200)}...' : cleaned;
+  }
+
+  /// 记录账号一次轮询结果；连续失败超过 [healthAlertAfter] 时告警一次，恢复后重置
+  Future<void> _reportHealth(
+    String platform,
+    HelperAccount account, {
+    String? error,
+  }) async {
+    final h = _health.putIfAbsent('$platform:${account.uid}', _PollHealth.new);
+    final now = DateTime.now();
+    if (error == null) {
+      h
+        ..lastOkAt = now
+        ..failures = 0
+        ..firstFailAt = null
+        ..lastError = ''
+        ..alerted = false;
+      return;
+    }
+    h
+      ..failures += 1
+      ..firstFailAt ??= now
+      ..lastFailAt = now
+      ..lastError = error;
+    if (h.alerted ||
+        h.failures < 2 ||
+        now.difference(h.firstFailAt!) < healthAlertAfter) {
+      return;
+    }
+    h.alerted = true;
+    final label = platform == 'rain' ? '雨课堂' : '学习通';
+    await _recordEvent(
+      platform: platform,
+      accountName: account.name,
+      accountUid: account.uid,
+      status: 'need_action',
+      title: '$label 账号轮询持续失败，自动签到已暂停',
+      detail: '$error。请在客户端「课堂助手」重新登录该账号',
+      trigger: 'poll',
+      activeId: '',
+    );
+  }
+
+  Map<String, dynamic> _healthPayload(String platform, DateTime? lastPollAt) {
+    final prefix = '$platform:';
+    return {
+      if (lastPollAt != null) 'lastPollAt': lastPollAt.toUtc().toIso8601String(),
+      'accounts': {
+        for (final e in _health.entries)
+          if (e.key.startsWith(prefix))
+            e.key.substring(prefix.length): e.value.toJson(),
+      },
+    };
   }
 
   Future<void> _recordEvent({
@@ -946,6 +1069,10 @@ class AutoSignEngine {
     'imClients': _imClients.map(
       (uid, client) => MapEntry(uid, client.statusPayload()),
     ),
+    'health': {
+      'cx': _healthPayload('cx', _lastCxPollAt),
+      'rain': _healthPayload('rain', _lastRainPollAt),
+    },
     'config': _config.toJson(),
     'events': _events.map((e) => e.toJson()).toList(),
   };

@@ -491,11 +491,23 @@ class HeadlessRainClient {
   }
 
   /// 获取正在上课的课程列表
-  Future<List<dynamic>> onLesson(HelperAccount account) async {
+  /// [strict] 为 true 时接口异常（多为登录失效）直接抛错，而不是返回空列表
+  Future<List<dynamic>> onLesson(
+    HelperAccount account, {
+    bool strict = false,
+  }) async {
     final dio = await _dioForAccount(account);
     final resp = await dio.get<dynamic>('/api/v3/classroom/on-lesson');
     final body = _asJsonMap(resp.data);
-    if (body?['code'] != 0) return const [];
+    if (body?['code'] != 0) {
+      if (strict) {
+        final msg = (body?['msg'] ?? body?['message'] ?? '').toString();
+        throw StateError(
+          '雨课堂上课接口返回异常${msg.isEmpty ? '' : '：$msg'}（登录可能已失效）',
+        );
+      }
+      return const [];
+    }
     final data = _asJsonMap(body?['data']);
     final list = data?['onLessonClassrooms'];
     return list is List ? list : const [];

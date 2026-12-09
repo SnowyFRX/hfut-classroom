@@ -392,16 +392,26 @@ class HeadlessChaoxingClient {
   }
 
   /// 拉取学习通课程列表（includeInactive=true 时同时纳入未激活/历史班级）
+  /// [strict] 为 true 时接口异常（多为登录失效）直接抛错，而不是返回空列表
   Future<List<HelperCourse>> courses(
     HelperAccount account, {
     bool includeInactive = false,
+    bool strict = false,
   }) async {
     final dio = await _dioForAccount(account);
     final resp = await dio.get<dynamic>(
       'https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&getTchClazzType=1&mcode=',
     );
     final data = _asJsonMap(resp.data);
-    if (data == null || data['result'] != 1) return const [];
+    if (data == null || data['result'] != 1) {
+      if (strict) {
+        final msg = (data?['msg'] ?? data?['errorMsg'] ?? '').toString();
+        throw StateError(
+          '学习通课程接口返回异常${msg.isEmpty ? '' : '：$msg'}（登录可能已失效）',
+        );
+      }
+      return const [];
+    }
 
     final channelList = data['channelList'];
     if (channelList is! List) return const [];

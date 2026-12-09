@@ -243,6 +243,133 @@ void main() {
       expect(webhookRequests.length, 2); // 1 次 signed + 1 次 need_action
     });
 
+    test('登录失效：轮询持续失败只告警一次，状态里可见；恢复后清零', () async {
+      const cx = HelperAccount(
+        uid: 'cx_exp',
+        name: '王五',
+        platform: HelperPlatform.chaoxing,
+      );
+      const rc = HelperAccount(
+        uid: 'rc_exp',
+        name: '王五',
+        platform: HelperPlatform.rainClassroom,
+        server: RainServer.changjiang,
+      );
+      await helperStore.saveAccount(cx);
+      await helperStore.saveAccount(rc);
+
+      var expired = true;
+      final dio = Dio()
+        ..httpClientAdapter = _StubAdapter((options) async {
+          final uri = options.uri.toString();
+          if (uri.contains('/mycourse/backclazzdata')) {
+            return expired
+                ? _jsonBody({'result': 0, 'msg': '请重新登录'})
+                : _jsonBody({'result': 1, 'channelList': []});
+          }
+          if (uri.contains('/api/v3/classroom/on-lesson')) {
+            return expired
+                ? _jsonBody({'code': 50000, 'msg': 'no login'})
+                : _jsonBody({
+                    'code': 0,
+                    'data': {'onLessonClassrooms': []},
+                  });
+          }
+          return _jsonBody({'result': 1, 'data': {}});
+        });
+      final alerts = <String>[];
+      final engine = AutoSignEngine(
+        helperStore: helperStore,
+        chaoxing: HeadlessChaoxingClient(helperStore, dio: dio),
+        rain: HeadlessRainClient(helperStore, dio: dio),
+        healthAlertAfter: Duration.zero,
+        onAlert: ({
+          required String title,
+          required String body,
+          required String level,
+          required Map<String, dynamic> meta,
+        }) {
+          alerts.add('$title|$body');
+        },
+      );
+      await engine.load();
+
+      for (var i = 0; i < 3; i++) {
+        await engine.pollChaoxingOnce();
+        await engine.pollRainOnce();
+      }
+      expect(alerts.where((a) => a.contains('学习通 账号轮询持续失败')).length, 1);
+      expect(alerts.where((a) => a.contains('雨课堂 账号轮询持续失败')).length, 1);
+      final health = engine.statusPayload()['health'] as Map;
+      final cxHealth = (health['cx']['accounts'] as Map)['cx_exp'] as Map;
+      expect(cxHealth['ok'], isFalse);
+      expect(cxHealth['failures'], 3);
+      expect('${cxHealth['lastError']}', contains('请重新登录'));
+      final rcHealth = (health['rain']['accounts'] as Map)['rc_exp'] as Map;
+      expect('${rcHealth['lastError']}', contains('登录可能已失效'));
+
+      expired = false;
+      await engine.pollChaoxingOnce();
+      await engine.pollRainOnce();
+      final after = engine.statusPayload()['health'] as Map;
+      expect(((after['cx']['accounts'] as Map)['cx_exp'] as Map)['ok'], isTrue);
+      expect(((after['rain']['accounts'] as Map)['rc_exp'] as Map)['ok'], isTrue);
+      expect(alerts.length, 2);
+    });
+
+    test('中继重启后不重复推送同一活动的「需人工干预」', () async {
+      const acc = HelperAccount(
+        uid: 'cx_restart',
+        name: '赵六',
+        platform: HelperPlatform.chaoxing,
+      );
+      await helperStore.saveAccount(acc);
+      final dio = Dio()
+        ..httpClientAdapter = _StubAdapter((options) async {
+          if (options.uri.toString().contains('getPPTActiveInfo')) {
+            return _jsonBody({
+              'result': 1,
+              'data': {'otherId': 3, 'showVCode': 0, 'ifphoto': 0},
+            });
+          }
+          return _jsonBody({'result': 1, 'data': {}});
+        });
+      final alerts = <String>[];
+      AutoSignEngine build() => AutoSignEngine(
+        helperStore: helperStore,
+        chaoxing: HeadlessChaoxingClient(helperStore, dio: dio),
+        rain: HeadlessRainClient(helperStore, dio: dio),
+        onAlert: ({
+          required String title,
+          required String body,
+          required String level,
+          required Map<String, dynamic> meta,
+        }) {
+          alerts.add(title);
+        },
+      );
+      await helperStore.store.write('auto-sign-config.json', {
+        'enabled': true,
+      });
+      const ev = EasemobActivityEvent(
+        activeId: 'act_restart',
+        courseId: 'c_9',
+        classId: 'cl_9',
+        courseName: '信号与系统',
+        title: '手势签到',
+        atype: 2,
+        atypeName: '签到',
+        url: '',
+        msgId: 'm9',
+      );
+
+      await build().onImActivities(acc, const [ev], realtime: false);
+      expect(alerts.length, 1);
+      // 模拟中继重启：新引擎实例，开机漫游再次带来同一活动
+      await build().onImActivities(acc, const [ev], realtime: false);
+      expect(alerts.length, 1);
+    });
+
     test('HeadlessChaoxingClient 带人脸提交被判「环境异常」时自动去人脸重交', () async {
       const account = HelperAccount(
         uid: 'cx_face',
