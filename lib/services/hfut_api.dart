@@ -612,7 +612,9 @@ class HfutApi {
       }
       if (value is! Map) return;
       final file = jsonMap(value);
-      if ([false, 0, '0'].contains(file['isVisible'])) return;
+      // isVisible 只看录像文件本身：平台会把旧课的资源对象标成 isVisible=0
+      // （列表里不显示），其中的录像文件仍可播放，官方网页也照常回放。
+      final hidden = [false, 0, '0'].contains(file['isVisible']);
       String url = '';
       for (final key in [
         'playUrl',
@@ -630,7 +632,7 @@ class HfutApi {
           break;
         }
       }
-      if (url.isNotEmpty) {
+      if (url.isNotEmpty && !hidden) {
         final resolved = resolve?.call(url) ?? url;
         if (resolved.isNotEmpty) {
           result.putIfAbsent(

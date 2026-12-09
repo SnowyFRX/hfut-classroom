@@ -74,6 +74,29 @@ void main() {
     expect(sources, hasLength(1));
     expect(sources.single.live, isFalse);
   });
+  test('hidden resource still yields its visible replay files', () {
+    // 平台把旧课资源标为 isVisible=0（不在列表显示），文件本身仍可播放
+    final sources = HfutApi.recordingSources({
+      'resource': {
+        'isVisible': 0,
+        'fileList': [
+          {
+            'id': 'a',
+            'sceneName': '教师',
+            'isVisible': 1,
+            'httpPath': 'http://host/vod/teacher_HD.mp4',
+          },
+          {
+            'id': 'b',
+            'sceneName': 'PPT',
+            'isVisible': 0,
+            'httpPath': 'http://host/vod/ppt_HD.mp4',
+          },
+        ],
+      },
+    });
+    expect(sources.map((s) => s.name), ['教师']);
+  });
   test('proxy mapping preserves query signatures and unrelated hosts', () {
     final settings = AppSettings(external: true);
     expect(
