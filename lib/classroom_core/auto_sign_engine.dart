@@ -264,6 +264,14 @@ typedef AutoSignAlertCallback = FutureOr<void> Function({
   required Map<String, dynamic> meta,
 });
 
+/// 学习通二维码签到需要现场扫码时的回调：返回 true 表示已开始从直播画面识别
+typedef AutoSignQrNeededCallback = Future<bool> Function({
+  required HelperAccount account,
+  required String activeId,
+  required String courseId,
+  required String label,
+});
+
 /// 学习通（环信 MSYNC 事件驱动秒签 + 离线收紧兜底轮询）与雨课堂（后台轮询 + App 免扫 + 位置提交）统一自动签到引擎。
 /// 100% 纯 Dart，同时驱动客户端本地守护与无头中继 24 小时挂机。
 class AutoSignEngine {
@@ -290,6 +298,9 @@ class AutoSignEngine {
   )? msyncFactory;
   final AutoSignAlertCallback? onAlert;
   final void Function()? onStateChanged;
+
+  /// 二维码签到时尝试从直播画面识别（中继端注入）
+  final AutoSignQrNeededCallback? onQrNeeded;
 
   /// 账号连续轮询失败超过该时长才告警，避免网络抖动误报
   final Duration healthAlertAfter;
@@ -323,6 +334,7 @@ class AutoSignEngine {
     this.msyncFactory,
     this.onAlert,
     this.onStateChanged,
+    this.onQrNeeded,
     this.healthAlertAfter = const Duration(minutes: 5),
   }) : webhook = webhook ?? WebhookNotifier(),
        geoService = geoService ?? GeoService();
@@ -745,13 +757,28 @@ class AutoSignEngine {
           trigger == 'manual') {
         track.needActionNotified = true;
         await _markNotified(signedKey);
+        var detail = outcome.detail;
+        if (outcome.needs.contains('二维码') && onQrNeeded != null) {
+          var watching = false;
+          try {
+            watching = await onQrNeeded!(
+              account: account,
+              activeId: activeId,
+              courseId: courseId,
+              label: label.isEmpty ? '学习通签到' : label,
+            );
+          } catch (_) {}
+          if (watching) {
+            detail = '$detail；中继正在从 PPT 直播画面识别二维码，签上后会再通知';
+          }
+        }
         await _recordEvent(
           platform: 'cx',
           accountName: account.name,
           accountUid: account.uid,
           status: 'need_action',
           title: label.isEmpty ? '学习通签到' : label,
-          detail: outcome.detail,
+          detail: detail,
           trigger: trigger,
           activeId: activeId,
         );
@@ -920,6 +947,32 @@ class AutoSignEngine {
   Future<void> _markLocalSigned(String key) async {
     _localSignedMs[key] = DateTime.now().millisecondsSinceEpoch;
     await helperStore.store.write(_signedFile, _localSignedMs);
+  }
+
+  /// 外部通道（直播画面扫码）签上或放弃某个学习通活动后写入事件；签上时同时推送成功通知
+  Future<void> recordExternalResult({
+    required HelperAccount account,
+    required String activeId,
+    required bool signed,
+    required String label,
+    required String detail,
+  }) async {
+    await load();
+    final key = '${account.uid}:$activeId';
+    if (signed) {
+      await _markLocalSigned(key);
+      _tracks.remove(key);
+    }
+    await _recordEvent(
+      platform: 'cx',
+      accountName: account.name,
+      accountUid: account.uid,
+      status: signed ? 'signed' : 'failed',
+      title: label,
+      detail: detail,
+      trigger: 'live',
+      activeId: activeId,
+    );
   }
 
   Future<void> _markNotified(String key) async {

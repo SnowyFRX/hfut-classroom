@@ -370,6 +370,79 @@ void main() {
       expect(alerts.length, 1);
     });
 
+    test('二维码签到交给直播画面识别；签上后记成功并不再重复处理', () async {
+      const acc = HelperAccount(
+        uid: 'cx_qr',
+        name: '孙七',
+        platform: HelperPlatform.chaoxing,
+      );
+      await helperStore.saveAccount(acc);
+      final dio = Dio()
+        ..httpClientAdapter = _StubAdapter((options) async {
+          if (options.uri.toString().contains('getPPTActiveInfo')) {
+            return _jsonBody({
+              'result': 1,
+              'data': {'otherId': 2, 'showVCode': 0, 'ifphoto': 0},
+            });
+          }
+          return _jsonBody({'result': 1, 'data': {}});
+        });
+      final alerts = <String>[];
+      final hooks = <String>[];
+      final engine = AutoSignEngine(
+        helperStore: helperStore,
+        chaoxing: HeadlessChaoxingClient(helperStore, dio: dio),
+        rain: HeadlessRainClient(helperStore, dio: dio),
+        onQrNeeded: ({
+          required HelperAccount account,
+          required String activeId,
+          required String courseId,
+          required String label,
+        }) async {
+          hooks.add('${account.uid}:$activeId:$label');
+          return true;
+        },
+        onAlert: ({
+          required String title,
+          required String body,
+          required String level,
+          required Map<String, dynamic> meta,
+        }) {
+          alerts.add('$title|$body');
+        },
+      );
+      await helperStore.store.write('auto-sign-config.json', {'enabled': true});
+      const ev = EasemobActivityEvent(
+        activeId: 'act_qr',
+        courseId: 'c_q',
+        classId: 'cl_q',
+        courseName: '概率论与数理统计',
+        title: '二维码签到',
+        atype: 2,
+        atypeName: '签到',
+        url: '',
+        msgId: 'mq',
+      );
+      await engine.onImActivities(acc, const [ev]);
+      expect(hooks, ['cx_qr:act_qr:概率论与数理统计 · 二维码签到']);
+      expect(alerts.single, contains('中继正在从 PPT 直播画面识别二维码'));
+
+      await engine.recordExternalResult(
+        account: acc,
+        activeId: 'act_qr',
+        signed: true,
+        label: '概率论与数理统计 · 二维码签到',
+        detail: '从直播画面识别二维码签到成功',
+      );
+      expect(alerts.last, contains('自动签到成功'));
+      expect(engine.events.first.status, 'signed');
+      expect(engine.events.first.trigger, 'live');
+
+      await engine.onImActivities(acc, const [ev]);
+      expect(hooks.length, 1);
+      expect(alerts.length, 2);
+    });
+
     test('HeadlessChaoxingClient 带人脸提交被判「环境异常」时自动去人脸重交', () async {
       const account = HelperAccount(
         uid: 'cx_face',

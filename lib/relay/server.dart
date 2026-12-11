@@ -25,6 +25,7 @@ import '../services/hfut_api.dart';
 import '../services/process_tools.dart';
 import '../services/qr_decode.dart';
 import 'jobs.dart';
+import 'live_qr_watch.dart';
 import 'media.dart';
 import 'notifications.dart';
 import 'school_account.dart';
@@ -101,6 +102,7 @@ class RelayServer {
   late final HeadlessRainClient rain;
   late final QrSignDispatcher qrDispatcher;
   late final AutoSignEngine autoSign;
+  late final LiveQrWatcher liveQr;
   late final AgentConfigStore agentConfigStore = AgentConfigStore(
     store,
     readSecret: readSecret,
@@ -158,11 +160,20 @@ class RelayServer {
     this.qrDispatcher =
         qrDispatcher ??
         QrSignDispatcher(helperStore, chaoxing: this.chaoxing, rain: this.rain);
+    liveQr = LiveQrWatcher(
+      frames: (url, cancel) => media.liveFrames(url, cancel),
+      decode: decodeQrFrame,
+      chaoxingActiveId: (text) {
+        final c = this.qrDispatcher.classifyQr(text);
+        return c.kind == QrSignKind.chaoxing ? c.activeId : null;
+      },
+    );
     autoSign = AutoSignEngine(
       helperStore: helperStore,
       chaoxing: this.chaoxing,
       rain: this.rain,
       webhook: webhookNotifier,
+      onQrNeeded: _watchLiveQr,
       onAlert:
           ({required title, required body, required level, required meta}) {
             _publishNotification(
@@ -281,6 +292,7 @@ class RelayServer {
   Future<void> close() async {
     await _http?.close(force: true);
     _http = null;
+    liveQr.cancelAll();
     await autoSign.stop();
     await scheduler.stop();
     await jobs.close();
@@ -2736,6 +2748,93 @@ class RelayServer {
     final cleaned = text.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (cleaned.length <= maxLen) return cleaned;
     return '${cleaned.substring(0, maxLen)}...';
+  }
+
+  /// 学习通二维码签到：若此刻有正在直播且带 PPT 画面的课次，就在后台盯着画面识别二维码并签到
+  Future<bool> _watchLiveQr({
+    required HelperAccount account,
+    required String activeId,
+    required String courseId,
+    required String label,
+  }) async {
+    if (liveQr.isWatching(activeId)) return true;
+    final LiveQrStream? stream;
+    try {
+      stream = await currentPptStream(label.split(' · ').first);
+    } catch (e) {
+      stderr.writeln('relay: live QR stream lookup failed: $e');
+      return false;
+    }
+    if (stream == null) return false;
+    unawaited(() async {
+      try {
+        final outcome = await liveQr.watch(
+          activeId: activeId,
+          stream: stream!,
+          sign: (text) =>
+              chaoxing.signInByQrUrl(text, accounts: [account]),
+        );
+        if (outcome == null || outcome.status == 'cancelled') return;
+        await autoSign.recordExternalResult(
+          account: account,
+          activeId: activeId,
+          signed: outcome.signed,
+          label: label,
+          detail: outcome.detail,
+        );
+        if (!outcome.signed) {
+          _publishNotification(
+            category: RelayPushCategory.autoSign,
+            title: '[学习通] 直播画面扫码未签上：$label',
+            body: '${outcome.detail}。请尽快现场扫码',
+            meta: {
+              'platform': 'cx',
+              'status': outcome.status,
+              'activeId': activeId,
+              'frames': outcome.frames,
+              'hits': outcome.hits,
+            },
+          );
+        }
+      } catch (e) {
+        stderr.writeln('relay: live QR watch failed: $e');
+      }
+    }());
+    return true;
+  }
+
+  /// 正在上课（或开课前后 10 分钟内）且带 PPT 直播通道的课次；按课程名相似度优先
+  Future<LiveQrStream?> currentPptStream(String courseName) async {
+    await _refresh();
+    final now = campusNow();
+    bool ongoing(Course c) {
+      if (c.status == 2) return true;
+      final start = c.start, end = c.end;
+      return start != null &&
+          end != null &&
+          !now.isBefore(start.subtract(const Duration(minutes: 10))) &&
+          now.isBefore(end.add(const Duration(minutes: 10)));
+    }
+
+    int similarity(Course c) {
+      final a = c.subject, b = courseName;
+      var n = 0;
+      while (n < a.length && n < b.length && a[n] == b[n]) {
+        n++;
+      }
+      return n;
+    }
+
+    final candidates = _courses.values.where(ongoing).toList()
+      ..sort((a, b) => similarity(b).compareTo(similarity(a)));
+    for (final course in candidates) {
+      final detail = await _detail(course.id, null);
+      for (final source in detail.streams.where((s) => s.isPpt)) {
+        final url = media.sourceUrl(source);
+        if (url != null) return (url: url, course: course.subject);
+      }
+    }
+    return null;
   }
 
   Future<Map<String, dynamic>> _autosign(

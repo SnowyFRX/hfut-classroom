@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
 import '../models/course.dart';
 import '../services/hfut_api.dart';
 import '../services/process_tools.dart';
+import 'live_qr_watch.dart';
 
 class RelayMedia {
   final HfutApi api;
@@ -192,6 +194,78 @@ class RelayMedia {
     );
     cancel.check();
     if (code != 0 || !await file.exists()) throw StateError('暂未收到 PPT 帧');
+  }
+
+  /// 用单个 ffmpeg 长连接持续输出直播画面（JPEG），每秒 [fps] 帧。
+  /// 相比逐帧重连截图延迟低得多，适合追每 10 秒刷新一次的签到二维码。
+  Stream<Uint8List> liveFrames(
+    String url,
+    Cancellation cancel, {
+    int fps = 1,
+  }) async* {
+    cancel.check();
+    final executable = await ProcessTools.executable(
+      api.settings.ffmpegPath,
+      'ffmpeg',
+    );
+    final process = await Process.start(executable, [
+      '-nostdin',
+      '-loglevel',
+      'error',
+      '-fflags',
+      'nobuffer',
+      if (url.contains('.m3u8')) ...['-live_start_index', '-1'],
+      ...input(url),
+      '-map',
+      '0:v:0',
+      '-an',
+      '-vf',
+      'fps=$fps',
+      // mjpeg 编码器只接受全范围 YUV，直播源一般是有限范围的 yuv420p
+      '-pix_fmt',
+      'yuvj420p',
+      '-q:v',
+      '3',
+      '-threads',
+      '1',
+      '-f',
+      'image2pipe',
+      '-vcodec',
+      'mjpeg',
+      'pipe:1',
+    ]);
+    cancel.attach(process);
+    var errorTail = '';
+    final stderrDone = process.stderr
+        .transform(const SystemEncoding().decoder)
+        .forEach((text) {
+          errorTail = (errorTail + text).trim();
+          if (errorTail.length > 400) {
+            errorTail = errorTail.substring(errorTail.length - 400);
+          }
+        })
+        .catchError((Object _) {});
+    final splitter = JpegFrameSplitter();
+    try {
+      await for (final chunk in process.stdout) {
+        if (cancel.cancelled) break;
+        for (final frame in splitter.add(chunk)) {
+          yield frame;
+        }
+      }
+      if (cancel.cancelled) return;
+      final code = await process.exitCode.timeout(
+        const Duration(seconds: 3),
+        onTimeout: () => 0,
+      );
+      await stderrDone.timeout(const Duration(seconds: 1), onTimeout: () {});
+      if (code != 0) {
+        final last = errorTail.split('\n').last.trim();
+        throw StateError('拉取直播画面失败（ffmpeg $code）${last.isEmpty ? '' : '：$last'}');
+      }
+    } finally {
+      process.kill();
+    }
   }
 
   void _prune() {
