@@ -26,3 +26,13 @@ linter:
 
 # Additional information about this file can be found at
 # https://dart.dev/guides/language/analysis-options
+
+analyzer:
+  exclude:
+    # 本地研究资料与旧版工具，未纳入版本库
+    - artifacts/**
+    - out/**
+    - transcriber_app/**
+    - yuketang_cli/**
+    - vlc_lib/**
+    - build/**
