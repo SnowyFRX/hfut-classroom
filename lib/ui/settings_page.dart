@@ -1067,7 +1067,7 @@ class _SettingsPageState extends State<SettingsPage> {
               onTap: () => showLicensePage(
                 context: context,
                 applicationName: '工大课堂直播姬',
-                applicationVersion: '1.0.1',
+                applicationVersion: '1.1.0',
               ),
             ),
           ],

@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$ProjectDirectory = (Split-Path -Parent $PSScriptRoot),
     [string]$FlutterPath = 'E:\dev\flutter\bin\flutter.bat'
 )
@@ -20,8 +20,17 @@ if ($points.Count -eq 0) { throw '没有找到使用的 MaterialIcons，停止�
 $font = Join-Path $ProjectDirectory 'build\windows\x64\runner\Release\data\flutter_assets\fonts\MaterialIcons-Regular.otf'
 $subset = "$font.subset.otf"
 $before = (Get-Item -LiteralPath $font).Length
-($points -join ' ') + ' optional:32' | & $subsetter $subset $font
-if ($LASTEXITCODE -ne 0) { throw '字体裁剪失败。' }
+# Windows PowerShell 5.1 的管道会给原生程序的输入加 BOM，font-subset 会把它当成码点而失败；
+# 改为写入无 BOM 的临时文件后重定向到标准输入
+$codepointFile = New-TemporaryFile
+try {
+    [System.IO.File]::WriteAllText($codepointFile.FullName, ($points -join ' ') + ' optional:32', (New-Object System.Text.UTF8Encoding $false))
+    $process = Start-Process -FilePath $subsetter -ArgumentList "`"$subset`"", "`"$font`"" `
+        -RedirectStandardInput $codepointFile.FullName -NoNewWindow -Wait -PassThru
+    if ($process.ExitCode -ne 0) { throw '字体裁剪失败。' }
+} finally {
+    Remove-Item -LiteralPath $codepointFile.FullName -Force -ErrorAction SilentlyContinue
+}
 $after = (Get-Item -LiteralPath $subset).Length
 if ($after -gt $before) { throw '字体裁剪异常增加了体积。' }
 Move-Item -LiteralPath $subset -Destination $font -Force

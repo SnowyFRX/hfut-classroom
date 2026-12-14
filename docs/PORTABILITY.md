@@ -25,7 +25,7 @@ Android 以及未指定 cloudflared 的 Linux 使用阿里云官方临时上传�
 Ubuntu 24.04 可安装 `.deb`，包管理器会解析运行库：
 
 ```bash
-sudo apt install ./HFUTClassroom-1.0.1-Linux-x64.deb
+sudo apt install ./HFUTClassroom-1.1.0-Linux-x64.deb
 hfut capabilities --json
 ```
 
@@ -33,8 +33,8 @@ hfut capabilities --json
 
 ```bash
 sudo apt install libgtk-3-0t64 libwebkit2gtk-4.1-0 libmpv2 libsecret-tools gnome-keyring ffmpeg xdg-utils fonts-noto-cjk
-tar -xzf HFUTClassroom-1.0.1-Linux-x64.tar.gz
-cd HFUTClassroom-1.0.1-Linux-x64
+tar -xzf HFUTClassroom-1.1.0-Linux-x64.tar.gz
+cd HFUTClassroom-1.1.0-Linux-x64
 ./start.sh
 ```
 

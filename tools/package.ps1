@@ -89,6 +89,7 @@ FFmpeg and FFprobe 8.1.1 (compact shared build), LAME 3.100:
     Set-Content -LiteralPath $creditsPath -Value $credits -Encoding UTF8
 }
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'windows\media_kit_patch\LICENSE') -Destination (Join-Path $notices 'media_kit_patch-MIT.txt')
+Copy-Item -LiteralPath (Join-Path $projectDirectory 'windows\webview_patch\LICENSE') -Destination (Join-Path $notices 'webview_patch-MIT.txt')
 $packageConfig = Get-Content -LiteralPath (Join-Path $projectDirectory '.dart_tool\package_config.json') -Raw | ConvertFrom-Json
 foreach ($package in $packageConfig.packages) {
     if ($package.rootUri -notlike 'file:*') { continue }
