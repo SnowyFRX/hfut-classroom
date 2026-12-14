@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:cookie_jar/cookie_jar.dart';
 import 'package:dio/dio.dart';
 import 'package:dio_cookie_manager/dio_cookie_manager.dart';
 
 import '../course_helper/utils/encrypt.dart';
+import '../services/ai_quiz_service.dart';
 import '../services/classroom_answer.dart';
 import 'models.dart';
 import 'store.dart';
@@ -137,27 +139,72 @@ class _RcQrSessionState {
   });
 }
 
+/// 雨课堂 1.3.7 动态码校验元数据（对齐 HFUTone yktapi.verify_qr）
+class RainQrVerifyResult {
+  final bool ok;
+  final int? code;
+  final String msg;
+  final String channel;
+  final String lessonId;
+  final String ticket;
+  final String bearer;
+  final String lessonToken;
+  final bool qrExpired;
+  final bool qrInvalid;
+  final bool needUpgrade;
+  final bool ticketChecked;
+  final bool skippedRole;
+  final String raw;
+
+  const RainQrVerifyResult({
+    required this.ok,
+    this.code,
+    this.msg = '',
+    this.channel = 'verify',
+    this.lessonId = '',
+    this.ticket = '',
+    this.bearer = '',
+    this.lessonToken = '',
+    this.qrExpired = false,
+    this.qrInvalid = false,
+    this.needUpgrade = false,
+    this.ticketChecked = false,
+    this.skippedRole = false,
+    this.raw = '',
+  });
+}
+
 /// 纯 Dart 雨课堂协议客户端（支持雨课堂/荷塘/长江/黄河）
 class HeadlessRainClient {
+  /// 鉴权失效码：碰到后回退旧接口无意义，直接上抛
+  static const Set<int> authFailCodes = {50000, 50005, 50026};
+
+  /// 2026-12-13 对齐官方 1.3.7（versionCode 2000）+ X-App-Flow: v3 公共头
   static const Map<String, String> _baseHeaders = {
     'user-agent': 'Android',
     'brand': 'google Pixel 9 Pro',
     'uuid': '',
-    'buildnumber': '1610',
-    'xtua': 'client=app&tag=1.3.3&platform=Android',
+    'buildnumber': '2000',
+    'xtua': 'client=app&tag=1.3.7&platform=Android',
     'systemversion': '16',
     'incremental': '14624737',
     'accept': 'application/json',
     'isphysicaldevice': 'true',
     'xtbz': 'ykt',
     'x-client': 'app',
+    'X-App-Flow': 'v3',
   };
 
   final HelperStore store;
   final Dio? _baseDio;
   final Map<String, _RcQrSessionState> _qrSessions = {};
+  final String _deviceUuid;
 
-  HeadlessRainClient(this.store, {Dio? dio}) : _baseDio = dio;
+  HeadlessRainClient(this.store, {Dio? dio, String? deviceUuid})
+      : _baseDio = dio,
+        _deviceUuid = (deviceUuid != null && deviceUuid.trim().isNotEmpty)
+            ? deviceUuid.trim()
+            : EncryptionUtil.getUniqueId();
 
   Dio _createDio(
     RainServer server,
@@ -174,6 +221,7 @@ class HeadlessRainClient {
           ),
         );
     final headers = Map<String, String>.of(_baseHeaders);
+    headers['uuid'] = _deviceUuid;
     if (uid.isNotEmpty) {
       headers['x-uid'] = uid;
     }
@@ -593,10 +641,254 @@ class HeadlessRainClient {
     );
   }
 
-  /// 解析雨课堂动态二维码 URL 并完成多账号签到
+  /// 从 verify 响应体递归提取 ticket（兼容 data.ticket / data.ScanBean.ticket / 顶层）
+  static String extractTicketFromBody(Map<String, dynamic>? body) {
+    if (body == null) return '';
+    const keys = ['ticket', 'scanTicket', 'checkinTicket', 'qrTicket'];
+    final containers = <Map<String, dynamic>>[body];
+    final data = body['data'];
+    if (data is Map) {
+      final dataMap = Map<String, dynamic>.from(data);
+      containers.insert(0, dataMap);
+      for (final subKey in const ['scanBean', 'ScanBean', 'qrCode', 'qr', 'result']) {
+        final sub = dataMap[subKey];
+        if (sub is Map) {
+          containers.insert(0, Map<String, dynamic>.from(sub));
+        }
+      }
+    }
+    for (final box in containers) {
+      for (final k in keys) {
+        final v = box[k];
+        if (v is String && v.trim().isNotEmpty) {
+          return v.trim();
+        }
+      }
+    }
+    return '';
+  }
+
+  /// 从 verify 响应体提取数字 lessonId / value
+  static String extractLessonIdFromBody(Map<String, dynamic>? body) {
+    if (body == null) return '';
+    final containers = <Map<String, dynamic>>[
+      if (body['data'] is Map) Map<String, dynamic>.from(body['data'] as Map),
+      body,
+    ];
+    for (final box in containers) {
+      for (final k in const ['lessonId', 'lesson_id', 'value']) {
+        final v = (box[k] ?? '').toString().trim();
+        if (v.isNotEmpty && RegExp(r'^\d+$').hasMatch(v)) {
+          return v;
+        }
+      }
+    }
+    return '';
+  }
+
+  /// 雨课堂 1.3.7 官方动态码三段校验链路（方案 A）：
+  /// 1. POST /api/v3/app/qr-code/verify（头 X-App-Flow: v3，体 qrContent + qrTime）→ ticket
+  /// 2. 校验非学生角色（role != 5 跳过）与错误分类（51201 不合规范 / 51203 需升级 / 过期）
+  /// 3. 若返回 ticket：仅当 checkin(lessonId, ticket: ticket) 返回 code == 0 才算签到成功；
+  ///    allowLidFetch=false 时禁止在 5 秒动态码窗口内多花一次 /app/scan 往返。
+  Future<RainQrVerifyResult> verifyQr(
+    Dio dio,
+    String qrText, {
+    String lessonId = '',
+    bool allowLidFetch = true,
+  }) async {
+    final text = qrText.trim();
+    if (text.isEmpty) {
+      return const RainQrVerifyResult(ok: false, code: -1, msg: 'empty qr text');
+    }
+
+    final verifyResp = await dio.post<dynamic>(
+      '/api/v3/app/qr-code/verify',
+      data: {
+        'qrContent': text,
+        'qrTime': DateTime.now().millisecondsSinceEpoch,
+      },
+      options: Options(headers: const {'X-App-Flow': 'v3'}),
+    );
+    final body = _asJsonMap(verifyResp.data);
+    final raw = body != null ? jsonEncode(body) : '${verifyResp.data ?? ''}';
+    final code = body?['code'] is int
+        ? body!['code'] as int
+        : int.tryParse('${body?['code'] ?? ''}');
+    final msg = (body?['msg'] ?? '').toString();
+    final blob = '$msg $raw'.toUpperCase();
+
+    var qrInvalid = false;
+    var qrExpired = false;
+    var needUpgrade = false;
+    if (code == 51201) {
+      qrInvalid = true;
+    } else if (blob.contains('EXPIRED') ||
+        msg.contains('过期') ||
+        msg.contains('失效') ||
+        blob.contains('INVALID')) {
+      qrExpired = true;
+    }
+    if (code == 51203 || msg.contains('请升级') || blob.contains('UPGRADE')) {
+      needUpgrade = true;
+    }
+
+    if (code != 0) {
+      return RainQrVerifyResult(
+        ok: false,
+        code: code,
+        msg: msg,
+        qrExpired: qrExpired,
+        qrInvalid: qrInvalid,
+        needUpgrade: needUpgrade,
+        raw: raw,
+      );
+    }
+
+    // role == 5 为学生；教师/助教跳过签到防污染名单
+    final dataMap = body?['data'] is Map
+        ? Map<String, dynamic>.from(body!['data'] as Map)
+        : null;
+    final roleRaw = dataMap?['role'];
+    if (roleRaw != null && roleRaw.toString().trim().isNotEmpty) {
+      final roleInt = int.tryParse(roleRaw.toString().trim());
+      if (roleInt != null && roleInt != 5) {
+        return RainQrVerifyResult(
+          ok: true,
+          code: 0,
+          msg: 'skipped non-student (role=$roleInt)',
+          skippedRole: true,
+          raw: raw,
+        );
+      }
+    }
+
+    final ticket = extractTicketFromBody(body);
+    var lid = lessonId.trim().isNotEmpty
+        ? lessonId.trim()
+        : extractLessonIdFromBody(body);
+
+    if (ticket.isNotEmpty) {
+      if (lid.isEmpty && allowLidFetch) {
+        try {
+          final scanResp = await dio.post<dynamic>(
+            '/api/v3/app/scan',
+            data: {'url': text},
+          );
+          final scanBody = _asJsonMap(scanResp.data);
+          if (scanBody?['code'] == 0) {
+            lid = (scanBody?['data']?['value'] ?? '').toString().trim();
+          }
+        } catch (_) {}
+      }
+      if (lid.isEmpty) {
+        return RainQrVerifyResult(
+          ok: false,
+          code: -1,
+          msg: 'missing lessonId for ticket checkin',
+          ticket: ticket,
+          ticketChecked: true,
+          raw: raw,
+        );
+      }
+
+      final checkResp = await dio.post<dynamic>(
+        '/api/v3/lesson/checkin',
+        data: {
+          'source': 21,
+          'lessonId': lid,
+          'joinIfNotIn': true,
+          'ticket': ticket,
+        },
+        options: Options(headers: const {'X-App-Flow': 'v3'}),
+      );
+      final checkBody = _asJsonMap(checkResp.data);
+      final checkRaw =
+          checkBody != null ? jsonEncode(checkBody) : '${checkResp.data ?? ''}';
+      final ccode = checkBody?['code'] is int
+          ? checkBody!['code'] as int
+          : int.tryParse('${checkBody?['code'] ?? ''}');
+      final cmsg = (checkBody?['msg'] ?? '').toString();
+      final cblob = '$cmsg $checkRaw'.toUpperCase();
+      final cUpgrade =
+          ccode == 51203 || cmsg.contains('请升级') || cblob.contains('UPGRADE');
+      final cExpired = !cUpgrade &&
+          ccode != 0 &&
+          (cblob.contains('EXPIRED') || cmsg.contains('过期') || cmsg.contains('失效'));
+
+      if (ccode == 0) {
+        final bearer = checkResp.headers.value('set-auth') ??
+            verifyResp.headers.value('set-auth') ??
+            '';
+        final lessonToken = (checkBody?['data']?['lessonToken'] ??
+                body?['data']?['lessonToken'] ??
+                '')
+            .toString();
+        return RainQrVerifyResult(
+          ok: true,
+          code: 0,
+          msg: cmsg,
+          lessonId: lid,
+          ticket: ticket,
+          bearer: bearer,
+          lessonToken: lessonToken,
+          ticketChecked: true,
+          raw: checkRaw,
+        );
+      }
+
+      return RainQrVerifyResult(
+        ok: false,
+        code: ccode,
+        msg: cmsg,
+        lessonId: lid,
+        ticket: ticket,
+        qrExpired: cExpired,
+        needUpgrade: cUpgrade,
+        ticketChecked: true,
+        raw: checkRaw,
+      );
+    }
+
+    // 服务端直接完成签到（未返回 ticket）：静默补换凭据，不覆盖已签结论
+    var bearer = verifyResp.headers.value('set-auth') ?? '';
+    var lessonToken = (body?['data']?['lessonToken'] ?? '').toString();
+    if ((bearer.isEmpty || lessonToken.isEmpty) && lid.isNotEmpty) {
+      try {
+        final extraResp = await dio.post<dynamic>(
+          '/api/v3/lesson/checkin',
+          data: {
+            'source': 21,
+            'lessonId': lid,
+            'joinIfNotIn': true,
+          },
+          options: Options(headers: const {'X-App-Flow': 'v3'}),
+        );
+        final extraBody = _asJsonMap(extraResp.data);
+        final eb = extraResp.headers.value('set-auth') ?? '';
+        final elt = (extraBody?['data']?['lessonToken'] ?? '').toString();
+        if (eb.isNotEmpty) bearer = eb;
+        if (elt.isNotEmpty) lessonToken = elt;
+      } catch (_) {}
+    }
+
+    return RainQrVerifyResult(
+      ok: true,
+      code: 0,
+      msg: msg,
+      lessonId: lid,
+      bearer: bearer,
+      lessonToken: lessonToken,
+      raw: raw,
+    );
+  }
+
+  /// 解析雨课堂动态二维码 URL 并完成多账号签到（优先 1.3.7 verify+ticket，必要时回退旧 scan）
   Future<QrSignResult> signInByQrUrl(
     String qrUrl, {
     List<HelperAccount>? accounts,
+    String lessonId = '',
+    bool allowLidFetch = true,
   }) async {
     final server = RainServer.fromUrl(qrUrl) ?? RainServer.yuketang;
     var targetAccounts = accounts ??
@@ -627,6 +919,54 @@ class HeadlessRainClient {
             serverOverride: server,
             slot: hasApp ? CookieSlot.app : CookieSlot.web,
           );
+
+          // 1) 优先走 1.3.7 官方 qr-code/verify + ticket 链路
+          RainQrVerifyResult? vRes;
+          try {
+            vRes = await verifyQr(
+              dio,
+              qrUrl,
+              lessonId: lessonId,
+              allowLidFetch: allowLidFetch,
+            );
+          } catch (_) {
+            vRes = null;
+          }
+
+          if (vRes != null) {
+            if (vRes.ok) {
+              return AccountSignResult(
+                uid: account.uid,
+                name: account.name,
+                success: true,
+                message: vRes.skippedRole ? '非学生角色，已跳过' : '签到成功',
+                raw: vRes.raw,
+              );
+            }
+            final stopFallback =
+                (vRes.code != null && authFailCodes.contains(vRes.code)) ||
+                    vRes.ticketChecked ||
+                    vRes.qrExpired ||
+                    vRes.needUpgrade;
+            if (stopFallback) {
+              final reason = vRes.needUpgrade
+                  ? '服务端要求升级客户端 (错误码: ${vRes.code ?? 51203})'
+                  : vRes.qrExpired
+                      ? '动态二维码已过期'
+                      : (vRes.msg.isNotEmpty
+                          ? vRes.msg
+                          : '签到失败 (错误码: ${vRes.code ?? '-'})');
+              return AccountSignResult(
+                uid: account.uid,
+                name: account.name,
+                success: false,
+                message: reason,
+                raw: vRes.raw,
+              );
+            }
+          }
+
+          // 2) 回退旧两步链路（兼容普通静态码或 51201 / 404 接口差异）
           final scanResp = await dio.post<dynamic>(
             '/api/v3/app/scan',
             data: {'url': qrUrl},
@@ -634,19 +974,23 @@ class HeadlessRainClient {
           final scanBody = _asJsonMap(scanResp.data);
           final scanCode = scanBody?['code'];
           if (scanCode != 0) {
+            final fallbackMsg = scanCode == 51203
+                ? '动态二维码已过期或需升级'
+                : (scanCode == 51201
+                    ? '动态二维码不合规范 (51201)'
+                    : '扫码失败 (错误码: $scanCode)');
             return AccountSignResult(
               uid: account.uid,
               name: account.name,
               success: false,
-              message: scanCode == 51203
-                  ? '动态二维码已过期'
-                  : '扫码失败 (错误码: $scanCode)',
+              message: fallbackMsg,
               raw: jsonEncode(scanBody),
             );
           }
 
-          final lessonId = scanBody?['data']?['value']?.toString() ?? '';
-          if (lessonId.isEmpty) {
+          final resolvedLid =
+              (scanBody?['data']?['value'] ?? lessonId).toString().trim();
+          if (resolvedLid.isEmpty) {
             return AccountSignResult(
               uid: account.uid,
               name: account.name,
@@ -659,7 +1003,7 @@ class HeadlessRainClient {
             '/api/v3/lesson/checkin',
             data: {
               'source': 21,
-              'lessonId': lessonId,
+              'lessonId': resolvedLid,
               'joinIfNotIn': true,
             },
           );
@@ -873,26 +1217,63 @@ class HeadlessRainClient {
 
     if (trimmedQr.isNotEmpty &&
         (effectiveMode == 'scan' || effectiveMode == 'both')) {
-      final scanResp = await appDio.post<dynamic>(
-        '/api/v3/app/scan',
-        data: {'url': trimmedQr},
-      );
-      final scanBody = _asJsonMap(scanResp.data);
-      final scanCode = scanBody?['code'] as int?;
-      if (scanCode == 0) {
-        final scannedLesson =
-            (scanBody?['data']?['value'] ?? lessonId).toString();
-        if (scannedLesson.isNotEmpty) {
-          await runCheckin(
-            appDio,
-            21,
-            'scan',
-            overrideLessonId: scannedLesson,
-          );
+      // 优先走 1.3.7 verify_qr + ticket 链路（自动签到已有 lessonId，避免多一次 /app/scan 吃掉 5s 窗口）
+      RainQrVerifyResult? vRes;
+      try {
+        vRes = await verifyQr(
+          appDio,
+          trimmedQr,
+          lessonId: lessonId,
+          allowLidFetch: lessonId.isEmpty,
+        );
+      } catch (_) {
+        vRes = null;
+      }
+
+      var shouldLegacyScan = true;
+      if (vRes != null) {
+        if (vRes.ok) {
+          code = 0;
+          msg = vRes.msg.isNotEmpty ? vRes.msg : '签到成功';
+          bearer = vRes.bearer;
+          lessonToken = vRes.lessonToken;
+          channel = 'verify';
+          usedDio = appDio;
+          shouldLegacyScan = false;
+        } else if ((vRes.code != null && authFailCodes.contains(vRes.code)) ||
+            vRes.ticketChecked ||
+            vRes.qrExpired ||
+            vRes.needUpgrade) {
+          code = vRes.code;
+          msg = vRes.msg;
+          channel = 'verify';
+          usedDio = appDio;
+          shouldLegacyScan = false;
         }
-      } else {
-        code = scanCode;
-        msg = (scanBody?['msg'] ?? '').toString();
+      }
+
+      if (shouldLegacyScan) {
+        final scanResp = await appDio.post<dynamic>(
+          '/api/v3/app/scan',
+          data: {'url': trimmedQr},
+        );
+        final scanBody = _asJsonMap(scanResp.data);
+        final scanCode = scanBody?['code'] as int?;
+        if (scanCode == 0) {
+          final scannedLesson =
+              (scanBody?['data']?['value'] ?? lessonId).toString();
+          if (scannedLesson.isNotEmpty) {
+            await runCheckin(
+              appDio,
+              21,
+              'scan',
+              overrideLessonId: scannedLesson,
+            );
+          }
+        } else {
+          code = scanCode;
+          msg = (scanBody?['msg'] ?? '').toString();
+        }
       }
     }
 
@@ -1051,6 +1432,7 @@ class HeadlessRainClient {
   }
 
   /// 连接雨课堂课堂 WebSocket，监听题目解锁并自动生成/提交答案
+  /// 支持文字 + 对应 PPT 课件图像双保险解析（多协议 AiQuizService 或兼容旧 ClassroomAnswer）
   Future<void> watchLessonAndAnswer({
     required HelperAccount account,
     required String lessonId,
@@ -1060,6 +1442,8 @@ class HeadlessRainClient {
     void Function(AutoAnswerEvent event)? onEvent,
     Future<void>? cancelSignal,
     ClassroomAnswer? answerClient,
+    AiQuizConfig? aiQuizConfig,
+    AiQuizService? aiQuizService,
   }) async {
     final server = account.effectiveServer;
     final dio = await _dioForAccount(account, serverOverride: server);
@@ -1089,10 +1473,13 @@ class HeadlessRainClient {
     final llm =
         answerClient ?? (apiKey.trim().isNotEmpty ? ClassroomAnswer() : null);
     final shouldCloseLlm = answerClient == null && llm != null;
+    final quizSvc = aiQuizService ?? (aiQuizConfig != null ? AiQuizService() : null);
+    final shouldCloseQuizSvc = aiQuizService == null && quizSvc != null;
 
     var cancelled = false;
     String? currentPresId;
     final Map<String, Map<String, dynamic>> problemCache = {};
+    final Map<String, String> problemSlideImageCache = {};
     final Set<String> handledProblems = {};
 
     cancelSignal?.then((_) {
@@ -1118,6 +1505,16 @@ class HeadlessRainClient {
             final pid = (prob['problemId'] ?? prob['id'] ?? '').toString();
             if (pid.isNotEmpty) {
               problemCache[pid] = Map<String, dynamic>.from(prob);
+              final imgUrl = (slide['cover'] ??
+                      slide['pic'] ??
+                      slide['thumbnail'] ??
+                      prob['pic'] ??
+                      '')
+                  .toString()
+                  .trim();
+              if (imgUrl.startsWith('http://') || imgUrl.startsWith('https://')) {
+                problemSlideImageCache[pid] = imgUrl;
+              }
             }
           }
         }
@@ -1150,9 +1547,78 @@ class HeadlessRainClient {
       }
 
       final questionText = classroomProblemText(detail);
+      final problemType = detail['problemType'] as int? ?? 1;
+      final typeLabel = switch (problemType) {
+        1 => '单选题',
+        2 => '多选题',
+        3 => '投票题',
+        4 => '填空题',
+        5 => '主观题',
+        6 => '判断题',
+        _ => '',
+      };
+
+      // 同时拉取对应 PPT 课件图像，实现「题干文字 + 课件截图」双保险解析
+      Uint8List? slideBytes;
+      var slideMime = 'image/jpeg';
+      final slideImgUrl = problemSlideImageCache[problemId] ?? '';
+      final wantVision = aiQuizConfig?.enableVision ?? true;
+      if (wantVision && slideImgUrl.isNotEmpty) {
+        try {
+          final imgResp = await dio.get<List<int>>(
+            slideImgUrl,
+            options: Options(
+              responseType: ResponseType.bytes,
+              receiveTimeout: const Duration(seconds: 8),
+            ),
+          );
+          final rawBytes = imgResp.data;
+          if (rawBytes != null &&
+              rawBytes.isNotEmpty &&
+              rawBytes.length <= 6 * 1024 * 1024) {
+            slideBytes = Uint8List.fromList(rawBytes);
+            final ct = (imgResp.headers.value('content-type') ?? '').toLowerCase();
+            if (ct.contains('png')) {
+              slideMime = 'image/png';
+            } else if (ct.contains('webp')) {
+              slideMime = 'image/webp';
+            }
+          }
+        } catch (_) {
+          slideBytes = null;
+        }
+      }
+
       var aiAnswer = '';
-      if (llm != null && apiKey.trim().isNotEmpty && questionText.isNotEmpty) {
-        aiAnswer = await llm.generate(apiKey: apiKey, input: questionText);
+      var answerSourceTag = '';
+      if (quizSvc != null && aiQuizConfig != null) {
+        final effectiveCfg = aiQuizConfig.apiKey.trim().isEmpty && apiKey.trim().isNotEmpty
+            ? aiQuizConfig.copyWith(apiKey: apiKey.trim())
+            : aiQuizConfig;
+        final res = await quizSvc.solve(
+          config: effectiveCfg,
+          typeName: typeLabel,
+          questionText: questionText,
+          imageBytes: slideBytes,
+          imageMime: slideMime,
+        );
+        if (res.ok) {
+          aiAnswer = res.suggested.isNotEmpty ? res.suggested : res.raw;
+          final parts = <String>[
+            if (res.usedImage) '文字+PPT识图' else '纯文字',
+            if (res.confidenceLabel.isNotEmpty) res.confidenceLabel,
+          ];
+          if (parts.isNotEmpty) answerSourceTag = '（${parts.join(' · ')}）';
+        }
+      } else if (llm != null &&
+          apiKey.trim().isNotEmpty &&
+          (questionText.isNotEmpty || slideBytes != null)) {
+        aiAnswer = await llm.generate(
+          apiKey: apiKey,
+          input: questionText,
+          png: slideBytes,
+        );
+        if (slideBytes != null) answerSourceTag = '（文字+PPT识图）';
       }
 
       if (delay > Duration.zero) {
@@ -1160,11 +1626,12 @@ class HeadlessRainClient {
       }
       if (cancelled) return;
 
-      final problemType = detail['problemType'] as int? ?? 1;
       final parsedResult = _parseRainAnswer(problemType, aiAnswer);
 
       var submitted = false;
-      var msg = aiAnswer.isEmpty ? '未配置 API Key，仅记录题目' : '已生成答案草稿';
+      var msg = aiAnswer.isEmpty
+          ? '未配置 API Key，仅记录题目'
+          : '已生成答案草稿$answerSourceTag';
 
       if (autoSubmit && parsedResult != null) {
         final submitResp = await dio.post<dynamic>(
@@ -1251,6 +1718,7 @@ class HeadlessRainClient {
       await done.future;
     } finally {
       if (shouldCloseLlm) llm.close();
+      if (shouldCloseQuizSvc) quizSvc.close();
     }
   }
 
